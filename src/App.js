@@ -319,7 +319,10 @@ export function receivablesAging(ledgerEntries,asOfDateStr){
 
 // ─── SHARED UI ────────────────────────────────────────────────────────────────
 const IL = {fontSize:11,color:T.inkMuted,display:"block",marginBottom:5,fontFamily:FM,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.04em"};
-const II = {width:"100%",padding:"9px 12px",borderRadius:3,border:`1px solid ${T.line}`,fontSize:14,fontFamily:FB,fontWeight:500,background:T.paperWhite,color:T.ink};
+// fontSize must stay >=16px — any input/select/textarea under 16px triggers iOS Safari's
+// auto-zoom-on-focus, so every field tap on the whole app would zoom the page in and force
+// the user to manually zoom back out. This is the shared style for nearly every field.
+const II = {width:"100%",padding:"9px 12px",borderRadius:3,border:`1px solid ${T.line}`,fontSize:16,fontFamily:FB,fontWeight:500,background:T.paperWhite,color:T.ink};
 const BTN = (extra={})=>({padding:"10px 18px",borderRadius:3,border:"none",fontSize:13,fontFamily:FB,fontWeight:600,cursor:"pointer",...extra});
 
 function Badge({status}){
@@ -693,13 +696,13 @@ function PackingWeightModal({order,inventory,onClose,ledgerEntries}){
               <div style={{fontSize:10,color:T.inkMuted,fontFamily:FM}}>ordered: {fmtQty(it.qty)} {it.unit}</div>
             </div>
             <input type="number" value={it.actual_qty} onChange={e=>updateQty(i,e.target.value)}
-              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${T.line}`,fontSize:13,fontFamily:FM,width:"100%"}}/>
+              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${T.line}`,fontSize:16,fontFamily:FM,width:"100%"}}/>
             <select value={it.bill_unit||it.unit} onChange={e=>updateUnit(i,e.target.value)}
-              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${unitChanged?T.gold:T.line}`,fontSize:12,background:unitChanged?"#FBF6E9":T.paperWhite,fontFamily:FB,width:"100%"}}>
+              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${unitChanged?T.gold:T.line}`,fontSize:16,background:unitChanged?"#FBF6E9":T.paperWhite,fontFamily:FB,width:"100%"}}>
               {UNITS.map(u=><option key={u}>{u}</option>)}
             </select>
             <input type="number" value={it.override_rate} onChange={e=>updateRate(i,e.target.value)} placeholder={fmtQty(defaultRate)}
-              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${isOverridden?T.gold:T.line}`,fontSize:13,fontFamily:FM,background:isOverridden?"#FBF6E9":T.paperWhite,width:"100%"}}/>
+              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${isOverridden?T.gold:T.line}`,fontSize:16,fontFamily:FM,background:isOverridden?"#FBF6E9":T.paperWhite,width:"100%"}}/>
             <span style={{fontSize:12,color:T.moss,fontFamily:FM,textAlign:"right",fontWeight:700}}>{fmtMoney(amt)}</span>
           </div>;
         })}
@@ -749,7 +752,7 @@ function SearchSelect({options,value,onChange,placeholder="Search…",style={}})
     </div>
     {open&&<div style={{position:"absolute",top:"100%",left:0,right:0,zIndex:999,background:T.paperWhite,border:`1px solid ${T.line}`,borderRadius:3,boxShadow:"0 4px 12px rgba(0,0,0,0.1)",maxHeight:240,display:"flex",flexDirection:"column"}}>
       <input autoFocus value={q} onChange={e=>setQ(e.target.value)} placeholder="Type to search…"
-        style={{padding:"8px 10px",border:"none",borderBottom:`1px solid ${T.line}`,fontSize:13,fontFamily:FB,outline:"none",background:T.paper}}/>
+        style={{padding:"8px 10px",border:"none",borderBottom:`1px solid ${T.line}`,fontSize:16,fontFamily:FB,outline:"none",background:T.paper}}/>
       <div style={{overflowY:"auto",flex:1}}>
         {filtered.length===0
           ?<div style={{padding:"10px",fontSize:12,color:T.inkMuted,fontStyle:"italic"}}>No match</div>
@@ -943,7 +946,8 @@ function OrderForm({initial,inventory,onSave,onClose,savedCustomers,onSaveCustom
             <input type="number" value={it.override_rate??""} onChange={e=>setItem(i,"override_rate",e.target.value)} placeholder={fmtQty(defaultRate)}
               style={{...II,flex:"1 0 80px",padding:"6px 8px",fontFamily:FM,borderColor:isOverridden?T.gold:T.line,background:isOverridden?"#FBF6E9":T.paperWhite}}/>
             <span style={{flex:"1 0 70px",textAlign:"right",fontFamily:FM,fontSize:12,color:T.moss,fontWeight:600}}>{fmtMoney(lineTotal)}</span>
-            <button onClick={()=>removeItem(i)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:16,lineHeight:1,padding:8}}>✕</button>
+            {/* minWidth/minHeight give a real 44px tap target without growing the visible ✕ glyph */}
+            <button onClick={()=>removeItem(i)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:16,lineHeight:1,minWidth:44,minHeight:44,display:"inline-flex",alignItems:"center",justifyContent:"center"}}>✕</button>
           </div>;
         })}
         <button onClick={addItem} style={{width:"100%",padding:"10px",background:"none",border:"none",borderTop:`1px solid ${T.line}`,cursor:"pointer",fontSize:13,color:T.moss,fontFamily:FB,fontWeight:500}}>
@@ -1225,7 +1229,7 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
               <span style={{fontSize:16,fontWeight:700,color:T.moss}}>{o.customer||"Unknown"}</span>
             </div>
             {/* Column headers */}
-            <div style={{display:"grid",gridTemplateColumns:"1fr 70px 70px",gap:"0 4px",padding:"2px 0",borderBottom:`1px solid ${T.line}`,marginBottom:2}}>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 94px 94px",gap:"0 4px",padding:"2px 0",borderBottom:`1px solid ${T.line}`,marginBottom:2}}>
               <span style={{fontSize:10,color:T.inkMuted,fontFamily:FM,textTransform:"uppercase",letterSpacing:"0.04em",fontWeight:600}}>Item</span>
               <span style={{fontSize:10,color:T.inkMuted,fontFamily:FM,textTransform:"uppercase",letterSpacing:"0.04em",fontWeight:600,textAlign:"center"}}>Actual wt.</span>
               <span style={{fontSize:10,color:T.inkMuted,fontFamily:FM,textTransform:"uppercase",letterSpacing:"0.04em",fontWeight:600,textAlign:"center"}}>Rate ₹</span>
@@ -1237,7 +1241,7 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
               const aSaved=it.actual_qty!=null&&a===String(it.actual_qty);
               const rSaved=it.override_rate!=null&&r===String(it.override_rate);
               const hasCustomRate=inventory?.[it.name]?.customerRates?.[o.customer]!=null;
-              return <div key={i} style={{display:"grid",gridTemplateColumns:"1fr 70px 70px",gap:"0 4px",padding:"4px 0",borderBottom:`1px solid ${T.line}`,alignItems:"center"}}>
+              return <div key={i} style={{display:"grid",gridTemplateColumns:"1fr 94px 94px",gap:"0 4px",padding:"4px 0",borderBottom:`1px solid ${T.line}`,alignItems:"center"}}>
                 <span style={{fontSize:14,color:T.ink,fontWeight:600}}>{it.name}
                   <span style={{fontSize:11,color:T.inkMuted,fontFamily:FM,marginLeft:5}}>{fmtQty(it.qty)}{it.unit}</span>
                 </span>
@@ -1245,9 +1249,9 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
                   <input type="number" value={a} onChange={e=>setActualWeights(p=>({...p,[ak(o,i)]:e.target.value}))}
                     onKeyDown={e=>e.key==="Enter"&&saveActual(o,it,i)}
                     placeholder={fmtQty(it.qty)}
-                    style={{width:"100%",padding:"3px 5px",borderRadius:3,border:`1px solid ${a&&!aSaved?T.gold:T.line}`,fontSize:12,fontFamily:FM,background:aSaved?"#E8F0E3":"transparent"}}/>
+                    style={{width:"100%",padding:"3px 5px",borderRadius:3,border:`1px solid ${a&&!aSaved?T.gold:T.line}`,fontSize:16,fontFamily:FM,background:aSaved?"#E8F0E3":"transparent"}}/>
                   <button onClick={()=>saveActual(o,it,i)} disabled={!a||saving[ak(o,i)]}
-                    style={{width:22,height:26,borderRadius:2,border:"none",background:aSaved?"#5C8A3D":T.moss,color:T.paperWhite,cursor:"pointer",fontSize:12,flexShrink:0}}>
+                    style={{width:40,height:36,borderRadius:2,border:"none",background:aSaved?"#5C8A3D":T.moss,color:T.paperWhite,cursor:"pointer",fontSize:14,flexShrink:0}}>
                     {saving[ak(o,i)]?"…":"✓"}
                   </button>
                 </div>
@@ -1255,9 +1259,9 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
                   <input type="number" value={r} onChange={e=>setRateEdits(p=>({...p,[rk(o,i)]:e.target.value}))}
                     onKeyDown={e=>e.key==="Enter"&&saveRate(o,it,i,it.name)}
                     placeholder={String(dr)}
-                    style={{width:"100%",padding:"3px 5px",borderRadius:3,border:`1px solid ${r&&r!==String(dr)?T.gold:T.line}`,fontSize:12,fontFamily:FM,background:hasCustomRate?"#FBF6E9":"transparent"}}/>
+                    style={{width:"100%",padding:"3px 5px",borderRadius:3,border:`1px solid ${r&&r!==String(dr)?T.gold:T.line}`,fontSize:16,fontFamily:FM,background:hasCustomRate?"#FBF6E9":"transparent"}}/>
                   <button onClick={()=>saveRate(o,it,i,it.name)} disabled={!r||saving[rk(o,i)]}
-                    style={{width:22,height:26,borderRadius:2,border:"none",background:T.gold,color:T.paperWhite,cursor:"pointer",fontSize:12,flexShrink:0}}>
+                    style={{width:40,height:36,borderRadius:2,border:"none",background:T.gold,color:T.paperWhite,cursor:"pointer",fontSize:14,flexShrink:0}}>
                     {saving[rk(o,i)]?"…":"✓"}
                   </button>
                 </div>
@@ -1457,17 +1461,17 @@ function PackingListView({orders,onlyDate,onUpdateActualQty,inventory}){
                   {/* Actual weight */}
                   <input type="number" value={actual} onChange={e=>setActual(r,e.target.value)} onKeyDown={e=>e.key==="Enter"&&saveActual(r)}
                     placeholder={`wt.`}
-                    style={{...II,width:88,padding:"5px 8px",fontFamily:FM,fontSize:12,border:`1px solid ${actual&&!actualSaved?T.gold:T.line}`,background:actualSaved?"#E8F0E3":"transparent"}}/>
+                    style={{...II,width:88,padding:"5px 8px",fontFamily:FM,fontSize:16,border:`1px solid ${actual&&!actualSaved?T.gold:T.line}`,background:actualSaved?"#E8F0E3":"transparent"}}/>
                   <button onClick={()=>saveActual(r)} disabled={!actual||saving[ak]}
-                    style={{width:32,height:32,borderRadius:3,border:"none",background:actualSaved?"#5C8A3D":T.moss,color:T.paperWhite,cursor:"pointer",fontSize:15,flexShrink:0}}>
+                    style={{width:44,height:44,borderRadius:3,border:"none",background:actualSaved?"#5C8A3D":T.moss,color:T.paperWhite,cursor:"pointer",fontSize:15,flexShrink:0}}>
                     {saving[ak]?"…":"✓"}
                   </button>
                   {/* Rate */}
                   <input type="number" value={rate} onChange={e=>setRate(r,e.target.value)} onKeyDown={e=>e.key==="Enter"&&saveRate(r,name)}
                     placeholder={String(defRate)}
-                    style={{...II,width:88,padding:"5px 8px",fontFamily:FM,fontSize:12,border:`1px solid ${rate&&rate!==String(defRate)?T.gold:T.line}`,background:hasCustomRate?"#FBF6E9":"transparent"}}/>
+                    style={{...II,width:88,padding:"5px 8px",fontFamily:FM,fontSize:16,border:`1px solid ${rate&&rate!==String(defRate)?T.gold:T.line}`,background:hasCustomRate?"#FBF6E9":"transparent"}}/>
                   <button onClick={()=>saveRate(r,name)} disabled={!rate||saving[rk]}
-                    style={{width:32,height:32,borderRadius:3,border:"none",background:T.gold,color:T.paperWhite,cursor:"pointer",fontSize:15,flexShrink:0}}>
+                    style={{width:44,height:44,borderRadius:3,border:"none",background:T.gold,color:T.paperWhite,cursor:"pointer",fontSize:15,flexShrink:0}}>
                     {saving[rk]?"…":"✓"}
                   </button>
                 </div>;
@@ -1836,7 +1840,7 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
           <div key={i} style={{display:"flex",gap:8,alignItems:"flex-start"}}>
             <div style={{background:T.moss,color:T.paperWhite,borderRadius:2,padding:"4px 8px",fontSize:11,fontFamily:FM,fontWeight:700,marginTop:10,minWidth:24,textAlign:"center"}}>{i+1}</div>
             <div style={{flex:1,display:"flex",flexDirection:"column",gap:6}}>
-              {savedCustomers?.length>0&&<select defaultValue="" onChange={e=>{if(e.target.value){const c=savedCustomers.find(c=>c.name===e.target.value);if(c)setQueueMsg(i,`Customer: ${c.name}\n${msg}`);}}} style={{...II,fontSize:12,padding:"5px 8px"}}>
+              {savedCustomers?.length>0&&<select defaultValue="" onChange={e=>{if(e.target.value){const c=savedCustomers.find(c=>c.name===e.target.value);if(c)setQueueMsg(i,`Customer: ${c.name}\n${msg}`);}}} style={{...II,fontSize:16,padding:"5px 8px"}}>
                 <option value="">— quick-select customer —</option>
                 {savedCustomers.map(c=><option key={c.name} value={c.name}>{c.name}</option>)}
               </select>}
@@ -1848,7 +1852,7 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
                 style={{...II,resize:"vertical",lineHeight:1.6,fontSize:13}}
               />
             </div>
-            {queue.length>1&&<button onClick={()=>removeQueueSlot(i)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:18,marginTop:8,padding:8}}>✕</button>}
+            {queue.length>1&&<button onClick={()=>removeQueueSlot(i)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:18,marginTop:8,minWidth:44,minHeight:44,display:"inline-flex",alignItems:"center",justifyContent:"center"}}>✕</button>}
           </div>
         ))}
       </div>
@@ -1925,17 +1929,17 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
                     return <div key={j} style={{display:"flex",gap:8,padding:"7px 10px",borderBottom:j<o.items.length-1?`1px solid ${T.line}`:"none",alignItems:"center",background:isUnmatched?"#FCF2EC":"transparent",flexWrap:"wrap"}}>
                       {isUnmatched&&<span style={{color:T.clay,fontSize:12}}>⚠</span>}
                       <select value={it.name} onChange={e=>{const items=[...o.items];items[j]={...items[j],name:e.target.value,_unmatched:false};updateQueueOrder(i,{...o,items});}}
-                        style={{...II,flex:"2 0 130px",padding:"5px 7px",fontSize:12}}>
+                        style={{...II,flex:"2 0 130px",padding:"5px 7px",fontSize:16}}>
                         {allItems.map(n=><option key={n}>{n}</option>)}
                       </select>
                       <input type="number" value={it.qty} onChange={e=>{const items=[...o.items];items[j]={...items[j],qty:e.target.value};updateQueueOrder(i,{...o,items});}}
-                        placeholder="qty" style={{...II,flex:"1 0 60px",padding:"5px 7px",fontSize:12,fontFamily:FM}}/>
+                        placeholder="qty" style={{...II,flex:"1 0 60px",padding:"5px 7px",fontSize:16,fontFamily:FM}}/>
                       <select value={it.unit} onChange={e=>{const items=[...o.items];items[j]={...items[j],unit:e.target.value};updateQueueOrder(i,{...o,items});}}
-                        style={{...II,flex:"1 0 70px",padding:"5px 7px",fontSize:12}}>
+                        style={{...II,flex:"1 0 70px",padding:"5px 7px",fontSize:16}}>
                         {["kg","grams","pcs","pkt","bunches","boxes","crates"].map(u=><option key={u}>{u}</option>)}
                       </select>
                       <button onClick={()=>{const items=o.items.filter((_,k)=>k!==j);updateQueueOrder(i,{...o,items});}}
-                        style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:15,padding:8}}>✕</button>
+                        style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:15,minWidth:44,minHeight:44,display:"inline-flex",alignItems:"center",justifyContent:"center"}}>✕</button>
                     </div>;
                   })}
                   <button onClick={()=>updateQueueOrder(i,{...o,items:[...(o.items||[]),{...blankItem}]})}
@@ -2064,7 +2068,7 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
               <select value={it.unit} onChange={e=>setItem(i,"unit",e.target.value)} style={{...II,flex:"1 0 90px",padding:"7px 8px"}}>
                 {["kg","grams","pcs","pkt","bunches","boxes","crates"].map(u=><option key={u}>{u}</option>)}
               </select>
-              <button onClick={()=>removeItem(i)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:18,padding:8}}>✕</button>
+              <button onClick={()=>removeItem(i)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:18,minWidth:44,minHeight:44,display:"inline-flex",alignItems:"center",justifyContent:"center"}}>✕</button>
             </div>;
           })}
           <button onClick={addItem} style={{width:"100%",padding:"11px",background:"none",border:"none",borderTop:`1px solid ${T.line}`,cursor:"pointer",fontSize:13,color:T.moss,fontFamily:FB,fontWeight:500}}>
@@ -2212,7 +2216,7 @@ function InventoryPanel({inventory,onUpdate,customers,user}){
             ?<div>
               <div style={{display:"flex",justifyContent:"space-between",marginBottom:12}}>
                 <div style={{fontWeight:600,fontSize:14,color:T.ink}}>{name} — customer-specific rates</div>
-                <button onClick={()=>setRateEditName(null)} style={{background:"none",border:"none",cursor:"pointer",color:T.inkMuted,fontSize:16,padding:8}}>✕</button>
+                <button onClick={()=>setRateEditName(null)} style={{background:"none",border:"none",cursor:"pointer",color:T.inkMuted,fontSize:16,minWidth:44,minHeight:44,display:"inline-flex",alignItems:"center",justifyContent:"center"}}>✕</button>
               </div>
               <div style={{fontSize:12,color:T.inkMuted,marginBottom:10}}>Default rate: {fmtMoney(rate||DEFAULT_RATES[name]||0)}/{unit}. Override below for specific customers.</div>
               {Object.entries(custRates).length>0&&<div style={{marginBottom:12}}>
@@ -2221,7 +2225,7 @@ function InventoryPanel({inventory,onUpdate,customers,user}){
                     <span style={{fontSize:13,color:T.ink}}>{cust}</span>
                     <div style={{display:"flex",gap:10,alignItems:"center"}}>
                       <span style={{fontFamily:FM,fontSize:13,color:T.moss}}>{fmtMoney(r)}/{unit}</span>
-                      <button onClick={()=>removeCustomerRate(name,cust)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:14,padding:8}}>✕</button>
+                      <button onClick={()=>removeCustomerRate(name,cust)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:14,minWidth:44,minHeight:44,display:"inline-flex",alignItems:"center",justifyContent:"center"}}>✕</button>
                     </div>
                   </div>
                 ))}
@@ -2455,7 +2459,7 @@ function Analytics({orders,inventory,ledgerEntries}){
           <div style={{fontFamily:FD,fontWeight:700,fontSize:18,color:T.ink}}>Daily Report</div>
           <div style={{display:"flex",alignItems:"center",gap:10}}>
             <button onClick={()=>setSelectedDay(p=>{const d=new Date(p);d.setDate(d.getDate()-1);return d.toISOString().split("T")[0];})} style={{...BTN(),padding:"7px 12px",border:`1px solid ${T.line}`,background:"transparent",color:T.ink,fontSize:16}}>‹</button>
-            <input type="date" value={selectedDay} onChange={e=>setSelectedDay(e.target.value)} style={{...II,width:"auto",fontWeight:700,fontSize:14}}/>
+            <input type="date" value={selectedDay} onChange={e=>setSelectedDay(e.target.value)} style={{...II,width:"auto",fontWeight:700,fontSize:16}}/>
             <button onClick={()=>setSelectedDay(p=>{const d=new Date(p);d.setDate(d.getDate()+1);return d.toISOString().split("T")[0];})} style={{...BTN(),padding:"7px 12px",border:`1px solid ${T.line}`,background:"transparent",color:T.ink,fontSize:16}}>›</button>
             {selectedDay!==today()&&<button onClick={()=>setSelectedDay(today())} style={{...BTN(),padding:"6px 12px",border:`1px solid ${T.line}`,background:"transparent",color:T.inkMuted,fontSize:12}}>Today</button>}
           </div>
@@ -2880,7 +2884,7 @@ function Purchases({inventory,onInventoryUpdate,onPurchaseSaved,savedVendors,onS
             <span style={{flex:"1 0 80px",textAlign:"right",fontFamily:FM,fontSize:12,color:T.moss,fontWeight:600}}>
               {fmtMoney((parseFloat(it.qty)||0)*(parseFloat(it.rate)||0))}
             </span>
-            <button onClick={()=>removeItem(i)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:16,padding:8,flexShrink:0}}>✕</button>
+            <button onClick={()=>removeItem(i)} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:16,minWidth:44,minHeight:44,display:"inline-flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>✕</button>
           </div>
         ))}
         <button onClick={addItem} style={{width:"100%",padding:"10px",background:"none",border:"none",borderTop:`1px solid ${T.line}`,cursor:"pointer",fontSize:13,color:T.moss,fontFamily:FB,fontWeight:500}}>
@@ -2968,10 +2972,10 @@ function Purchases({inventory,onInventoryUpdate,onPurchaseSaved,savedVendors,onS
                 value={it.item}
                 onChange={v=>{const items=[...editForm.items];items[i]={...items[i],item:v};setEditForm(f=>({...f,items}));}}
               />
-              <div><label style={{...IL,marginBottom:2}}>Qty</label><input type="number" value={it.qty} onChange={e=>{const items=[...editForm.items];items[i]={...items[i],qty:e.target.value};setEditForm(f=>({...f,items}));}} style={{...II,padding:"5px 8px",fontSize:12}}/></div>
-              <div><label style={{...IL,marginBottom:2}}>Unit</label><select value={it.unit} onChange={e=>{const items=[...editForm.items];items[i]={...items[i],unit:e.target.value};setEditForm(f=>({...f,items}));}} style={{...II,padding:"5px 8px",fontSize:12}}>{["kg","grams","pcs","pkt","bunches","boxes","crates"].map(u=><option key={u}>{u}</option>)}</select></div>
-              <div><label style={{...IL,marginBottom:2}}>Rate ₹</label><input type="number" value={it.rate} onChange={e=>{const items=[...editForm.items];items[i]={...items[i],rate:e.target.value};setEditForm(f=>({...f,items}));}} style={{...II,padding:"5px 8px",fontSize:12,fontFamily:FM}}/></div>
-              {!it.id&&<button onClick={()=>setEditForm(f=>({...f,items:f.items.filter((_,j)=>j!==i)}))} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:16,paddingTop:18}}>✕</button>}
+              <div><label style={{...IL,marginBottom:2}}>Qty</label><input type="number" value={it.qty} onChange={e=>{const items=[...editForm.items];items[i]={...items[i],qty:e.target.value};setEditForm(f=>({...f,items}));}} style={{...II,padding:"5px 8px",fontSize:16}}/></div>
+              <div><label style={{...IL,marginBottom:2}}>Unit</label><select value={it.unit} onChange={e=>{const items=[...editForm.items];items[i]={...items[i],unit:e.target.value};setEditForm(f=>({...f,items}));}} style={{...II,padding:"5px 8px",fontSize:16}}>{["kg","grams","pcs","pkt","bunches","boxes","crates"].map(u=><option key={u}>{u}</option>)}</select></div>
+              <div><label style={{...IL,marginBottom:2}}>Rate ₹</label><input type="number" value={it.rate} onChange={e=>{const items=[...editForm.items];items[i]={...items[i],rate:e.target.value};setEditForm(f=>({...f,items}));}} style={{...II,padding:"5px 8px",fontSize:16,fontFamily:FM}}/></div>
+              {!it.id&&<button onClick={()=>setEditForm(f=>({...f,items:f.items.filter((_,j)=>j!==i)}))} style={{background:"none",border:"none",cursor:"pointer",color:T.clay,fontSize:16,minWidth:44,minHeight:44,display:"inline-flex",alignItems:"center",justifyContent:"center",marginTop:14}}>✕</button>}
               {it.id&&<span/>}
             </div>
           ))}
