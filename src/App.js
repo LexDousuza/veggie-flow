@@ -257,6 +257,83 @@ export function orderTotal(order,inventory){
   return Math.round(raw); // round off to nearest rupee — no paise in cash billing
 }
 
+// ─── SALES BY ITEM ───────────────────────────────────────────────────────────
+function convertible(unit,baseUnit){
+  return unit===baseUnit||(unit==="grams"&&baseUnit==="kg")||(unit==="kg"&&baseUnit==="grams");
+}
+// Delivered orders only; actual weight when entered, ordered qty otherwise.
+// Lines that can't convert to the item's base unit (e.g. pcs of a kg item) are
+// totalled under their own unit so they never get added into the weight.
+// ponytail: rates not frozen on an order (never printed/rate-saved) use today's rate.
+export function salesByItem(orders,inventory){
+  const map={};
+  orders.filter(o=>o.status==="Delivered").forEach(o=>(o.items||[]).forEach(it=>{
+    const baseUnit=inventory[it.name]?.unit||"kg";
+    const raw=it.actual_qty??it.qty;
+    const ok=convertible(it.unit,baseUnit);
+    const unit=ok?baseUnit:it.unit;
+    const qty=ok?toBaseQty(raw,it.unit,baseUnit):(parseFloat(raw)||0);
+    const amount=calcAmount(it,inventory,o.customer);
+    const row=map[it.name]||(map[it.name]={name:it.name,baseUnit,units:{},revenue:0,days:{}});
+    row.units[unit]=(row.units[unit]||0)+qty;
+    row.revenue+=amount;
+    if(ok){
+      const date=o.delivery_date||o.order_date||"";
+      const d=row.days[date]||(row.days[date]={qty:0,amount:0});
+      d.qty+=qty;d.amount+=amount;
+    }
+  }));
+  return Object.values(map).sort((a,b)=>b.revenue-a.revenue);
+}
+// Weighted average selling and purchase rate per base unit, one point per date.
+export function priceTrend(row,purchases){
+  const buy={};
+  purchases.filter(p=>p.item===row.name&&convertible(p.unit||row.baseUnit,row.baseUnit)).forEach(p=>{
+    const d=buy[p.date]||(buy[p.date]={qty:0,amount:0});
+    d.qty+=toBaseQty(p.qty,p.unit||row.baseUnit,row.baseUnit);
+    d.amount+=(p.qty||0)*(p.rate||0);
+  });
+  const avg=d=>d&&d.qty>0?d.amount/d.qty:null;
+  return [...new Set([...Object.keys(row.days),...Object.keys(buy)])].filter(Boolean).sort()
+    .map(date=>({date,sell:avg(row.days[date]),buy:avg(buy[date])}))
+    .filter(t=>t.sell!==null||t.buy!==null);
+}
+function fmtUnits(units){ return Object.entries(units).map(([u,q])=>`${fmtQty(q)} ${u}`).join(" + "); }
+function fmtRate(n){ return n===null?"–":"₹"+n.toLocaleString("en-IN",{maximumFractionDigits:2}); }
+
+function PriceTrend({data,unit}){
+  if(!data.length)return <div style={{fontSize:12,color:T.inkMuted}}>No price data in this period.</div>;
+  const values=data.flatMap(t=>[t.sell,t.buy]).filter(v=>v!==null);
+  const lo=Math.min(...values),hi=Math.max(...values);
+  const times=data.map(t=>Date.parse(t.date));
+  const x=i=>data.length===1?300:8+(times[i]-times[0])/(times[times.length-1]-times[0])*584;
+  const y=v=>hi===lo?60:110-(v-lo)/(hi-lo)*100;
+  const series=[["sell","Selling",T.moss],["buy","Purchase",T.clay]];
+  return <div>
+    <div style={{display:"flex",gap:14,fontSize:11,fontFamily:FM,marginBottom:6,flexWrap:"wrap"}}>
+      {series.map(([k,label,color])=><span key={k} style={{color,fontWeight:700}}>● {label} rate / {unit}</span>)}
+      <span style={{color:T.inkMuted}}>range {fmtRate(lo)} – {fmtRate(hi)}</span>
+    </div>
+    <svg viewBox="0 0 600 120" role="img" aria-label="Price trend" style={{width:"100%",height:"auto",display:"block"}}>
+      {series.map(([k,,color])=>{
+        const pts=data.map((t,i)=>t[k]===null?null:[x(i),y(t[k])]).filter(Boolean);
+        return <g key={k}>
+          <polyline points={pts.map(pt=>pt.join(",")).join(" ")} fill="none" stroke={color} strokeWidth="2" strokeDasharray={k==="buy"?"5 3":undefined}/>
+          {pts.map(([cx,cy])=><circle key={cx} cx={cx} cy={cy} r="3" fill={color}/>)}
+        </g>;
+      })}
+    </svg>
+    <div style={{maxHeight:180,overflowY:"auto",marginTop:8}}>
+      <table style={{width:"100%",borderCollapse:"collapse",fontSize:12,fontFamily:FM}}>
+        <thead><tr style={{color:T.inkMuted,textAlign:"right"}}><th style={{textAlign:"left"}}>Date</th><th>Selling</th><th>Purchase</th></tr></thead>
+        <tbody>{[...data].reverse().map(t=><tr key={t.date} style={{borderTop:`1px solid ${T.line}`,textAlign:"right"}}>
+          <td style={{textAlign:"left",padding:"4px 0"}}>{t.date}</td><td>{fmtRate(t.sell)}</td><td>{fmtRate(t.buy)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+  </div>;
+}
+
 // ─── ACCOUNTING HELPERS (shared across order intake, dashboard, accounts) ─────
 // Same gave/got math AccountsPanel uses for its balances, factored out so any
 // screen can show "does this customer currently owe money" live instead of
@@ -638,80 +715,44 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
 
 // ─── PACKING WEIGHT MODAL ─────────────────────────────────────────────────────
 function PackingWeightModal({order,inventory,onClose,ledgerEntries}){
-  const [items,setItems]=useState((order.items||[]).map(it=>({
-    ...it,
-    actual_qty:it.actual_qty??it.qty,
-    // Preserve the frozen rate from previous prints — only blank if never frozen
-    override_rate:it.override_rate!=null&&it.override_rate!==""?String(it.override_rate):"",
-    bill_unit:it.unit,
-  })));
+  const items=order.items||[];
   const [showNetDue,setShowNetDue]=useState(false);
   const [saveError,setSaveError]=useState("");
 
-  function updateQty(i,val){const next=[...items];next[i]={...next[i],actual_qty:parseFloat(val)||0};setItems(next);}
-  function updateRate(i,val){const next=[...items];next[i]={...next[i],override_rate:val};setItems(next);}
-  function updateUnit(i,val){const next=[...items];next[i]={...next[i],bill_unit:val};setItems(next);}
-
-  const billingItems=items.map(it=>({...it,unit:it.bill_unit||it.unit}));
-
   async function handlePrint(){
     // Freeze the rates shown on this bill back to the order so future prints are identical
-    const frozenItems=billingItems.map(it=>({
-      ...it,
-      override_rate:it.override_rate!=null&&it.override_rate!==""
-        ?parseFloat(it.override_rate)
-        :getEffectiveRate(it,inventory,order.customer),
-    }));
+    const frozenItems=items.map(it=>({...it,override_rate:getEffectiveRate(it,inventory,order.customer)}));
     const{error}=await supabase.from("orders").update({items:frozenItems}).eq("id",order.id);
     if(error){
       // Don't silently close as if this saved — a reprint later would show different
       // rates than this one if the freeze never actually persisted.
-      setSaveError("Couldn't save the frozen rates for future reprints ("+error.message+") — this bill printed with today's rates, but reprinting later may show different numbers. Try again before closing.");
+      setSaveError("Couldn't save the frozen rates for future reprints ("+error.message+"). Nothing was printed — try again.");
       return;
     }
     printBill({...order,items:frozenItems},inventory,ledgerEntries||[],showNetDue);
     onClose();
   }
 
-  const UNITS=["kg","grams","pcs","pkt","bunches","boxes","crates"];
-
+  const cols="2fr 100px 100px 80px";
   return <Modal onClose={onClose} width={600}>
-    <ModalHeader title="Confirm weights & rates" sub="Set actual weight & billing unit — especially for items ordered in pcs but billed by weight" onClose={onClose}/>
+    <ModalHeader title="Print preview" sub={`${order.id} · ${order.customer}`} onClose={onClose}/>
     <div style={{padding:22}}>
       {saveError&&<div style={{background:"#F3E3DC",color:T.clay,padding:"10px 14px",borderRadius:2,marginBottom:14,fontSize:13,borderLeft:`3px solid ${T.clay}`}}>{saveError}</div>}
       <div style={{border:`1px solid ${T.line}`,borderRadius:3,marginBottom:14,overflowX:"auto"}}>
-        <div style={{minWidth:460}}>
-        <div style={{display:"grid",gridTemplateColumns:"2fr 80px 100px 90px 70px",gap:6,padding:"7px 14px",background:T.paper,borderBottom:`1px solid ${T.line}`,fontSize:10,color:T.inkMuted,fontFamily:FM,textTransform:"uppercase",letterSpacing:"0.04em",fontWeight:600}}>
-          <span>Item</span><span>Actual qty</span><span>Bill unit</span><span>Rate (₹)</span><span style={{textAlign:"right"}}>Amount</span>
+        <div style={{minWidth:400}}>
+        <div style={{display:"grid",gridTemplateColumns:cols,gap:6,padding:"7px 14px",background:T.paper,borderBottom:`1px solid ${T.line}`,fontSize:10,color:T.inkMuted,fontFamily:FM,textTransform:"uppercase",letterSpacing:"0.04em",fontWeight:600}}>
+          <span>Item</span><span>Qty</span><span>Rate</span><span style={{textAlign:"right"}}>Amount</span>
         </div>
-        {items.map((it,i)=>{
-          const billingIt={...it,unit:it.bill_unit||it.unit};
-          const defaultRate=getRate(it.name,inventory,order.customer);
-          const isOverridden=it.override_rate!==""&&it.override_rate!=null;
-          const unitChanged=it.bill_unit!==it.unit;
-          const amt=calcAmountDisplay(billingIt,inventory,order.customer);
-          return <div key={i} style={{display:"grid",gridTemplateColumns:"2fr 80px 100px 90px 70px",gap:6,alignItems:"center",padding:"10px 14px",borderBottom:i<items.length-1?`1px solid ${T.line}`:"none"}}>
-            <div>
-              <div style={{fontSize:13,fontWeight:600,color:T.ink}}>{it.name}</div>
-              <div style={{fontSize:10,color:T.inkMuted,fontFamily:FM}}>ordered: {fmtQty(it.qty)} {it.unit}</div>
-            </div>
-            <input type="number" value={it.actual_qty} onChange={e=>updateQty(i,e.target.value)}
-              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${T.line}`,fontSize:16,fontFamily:FM,width:"100%"}}/>
-            <select value={it.bill_unit||it.unit} onChange={e=>updateUnit(i,e.target.value)}
-              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${unitChanged?T.gold:T.line}`,fontSize:16,background:unitChanged?"#FBF6E9":T.paperWhite,fontFamily:FB,width:"100%"}}>
-              {UNITS.map(u=><option key={u}>{u}</option>)}
-            </select>
-            <input type="number" value={it.override_rate} onChange={e=>updateRate(i,e.target.value)} placeholder={fmtQty(defaultRate)}
-              style={{padding:"6px 8px",borderRadius:3,border:`1px solid ${isOverridden?T.gold:T.line}`,fontSize:16,fontFamily:FM,background:isOverridden?"#FBF6E9":T.paperWhite,width:"100%"}}/>
-            <span style={{fontSize:12,color:T.moss,fontFamily:FM,textAlign:"right",fontWeight:700}}>{fmtMoney(amt)}</span>
-          </div>;
-        })}
+        {items.map((it,i)=><div key={i} style={{display:"grid",gridTemplateColumns:cols,gap:6,alignItems:"center",padding:"10px 14px",borderBottom:i<items.length-1?`1px solid ${T.line}`:"none",fontSize:13,color:T.ink}}>
+          <span style={{fontWeight:600}}>{it.name}</span>
+          <span style={{fontFamily:FM}}>{fmtQty(it.actual_qty??it.qty)} {it.unit}</span>
+          <span style={{fontFamily:FM}}>{fmtMoney(getEffectiveRate(it,inventory,order.customer))}/{inventory[it.name]?.unit||"kg"}</span>
+          <span style={{fontFamily:FM,color:T.moss,textAlign:"right",fontWeight:700}}>{fmtMoney(calcAmount(it,inventory,order.customer))}</span>
+        </div>)}
         </div>
       </div>
-      <div style={{fontSize:11,color:T.inkMuted,marginBottom:4}}>💡 If an item was ordered in <b>pcs</b> but you weigh it before billing, change the billing unit to <b>grams</b> or <b>kg</b> and enter the actual weight. The bill will calculate correctly.</div>
-      <div style={{fontSize:11,color:T.inkMuted,marginBottom:14}}>Rate field blank = uses customer's saved/catalog rate. Gold highlight = overridden for this bill only.</div>
       <div style={{textAlign:"right",fontFamily:FM,fontSize:16,fontWeight:700,color:T.moss,marginBottom:18}}>
-        Total: {fmtMoney(orderTotal({...order,items:billingItems},inventory))}
+        Total: {fmtMoney(orderTotal(order,inventory))}
       </div>
       <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:14,padding:"10px 12px",background:T.paper,borderRadius:3,border:`1px solid ${T.line}`}}>
         <label style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer",fontSize:13,color:T.ink,fontWeight:500}}>
@@ -2279,6 +2320,10 @@ function Analytics({orders,inventory,ledgerEntries}){
   const [rangeFrom,setRangeFrom]=useState(today().slice(0,8)+"01");
   const [rangeTo,setRangeTo]=useState(today());
   const [hoverBar,setHoverBar]=useState(null); // which Revenue trend bar's amount is showing
+  const [search,setSearch]=useState("");
+  const [openItem,setOpenItem]=useState(null); // item whose price trend is expanded
+  const itemsRef=useRef();
+  const statementRef=useRef();
 
   // Drives every "monthly" computation below — either the whole selected
   // month, or an arbitrary from/to range (ISO date strings compare correctly
@@ -2365,16 +2410,15 @@ function Analytics({orders,inventory,ledgerEntries}){
     return Object.entries(customerTotals).sort((a,b)=>b[1]-a[1]).slice(0,5);
   },[monthOrders,inventory]);
 
-  // Item breakdown (normalized to each item's base unit so kg/grams don't mix)
-  const topItems=useMemo(()=>{
-  const itemTotals={};
-  monthOrders.forEach(o=>(o.items||[]).forEach(it=>{
-    const baseUnit=inventory[it.name]?.unit||"kg";
-    const qty=it.actual_qty??it.qty;
-    itemTotals[it.name]=(itemTotals[it.name]||0)+toBaseQty(qty,it.unit,baseUnit);
-  }));
-  return Object.entries(itemTotals).sort((a,b)=>b[1]-a[1]).slice(0,8);
-  },[monthOrders,inventory]);
+  const itemSales=useMemo(()=>salesByItem(monthOrders,inventory),[monthOrders,inventory]);
+
+  const q=search.trim().toLowerCase();
+  const allItemNames=useMemo(()=>[...new Set([...Object.keys(inventory),...orders.flatMap(o=>(o.items||[]).map(it=>it.name))])].filter(Boolean).sort(),[orders,inventory]);
+  const matchedItems=q?allItemNames.filter(n=>n.toLowerCase().includes(q)):[];
+  const matchedCustomers=q?customers.filter(c=>c.toLowerCase().includes(q)):[];
+  // A customer-only search leaves the item table unfiltered
+  const shownItems=matchedItems.length?itemSales.filter(r=>matchedItems.includes(r.name)):itemSales;
+  const jumpTo=ref=>setTimeout(()=>ref.current?.scrollIntoView({behavior:"smooth",block:"start"}),0);
 
   function printStatement(){
     const co=customerOrders;
@@ -2435,7 +2479,16 @@ function Analytics({orders,inventory,ledgerEntries}){
   }
 
   return <div>
-    <div style={{fontFamily:FD,fontWeight:700,fontSize:22,color:T.ink,marginBottom:20}}>Sales Analytics</div>
+    <div style={{fontFamily:FD,fontWeight:700,fontSize:22,color:T.ink,marginBottom:14}}>Sales Analytics</div>
+
+    <div style={{marginBottom:20}}>
+      <input type="search" aria-label="Search items or customers" placeholder="🔍 Search an item or customer…" value={search} onChange={e=>setSearch(e.target.value)} style={II}/>
+      {q&&<div style={{display:"flex",flexWrap:"wrap",gap:6,marginTop:8,maxHeight:140,overflowY:"auto"}}>
+        {matchedItems.map(n=><button key={"i"+n} onClick={()=>{setSearch(n);setOpenItem(n);jumpTo(itemsRef);}} style={{...BTN(),padding:"6px 12px",border:`1px solid ${T.line}`,background:T.paperWhite,color:T.ink,fontSize:12}}>🥬 {n}</button>)}
+        {matchedCustomers.map(c=><button key={"c"+c} onClick={()=>{setSelectedCustomer(c);jumpTo(statementRef);}} style={{...BTN(),padding:"6px 12px",border:`1px solid ${T.moss}`,background:T.paperWhite,color:T.moss,fontSize:12}}>👤 {c}</button>)}
+        {!matchedItems.length&&!matchedCustomers.length&&<span style={{fontSize:13,color:T.inkMuted}}>No item or customer matches "{search}".</span>}
+      </div>}
+    </div>
 
     {/* ── DAILY REPORT ── */}
     {(()=>{
@@ -2447,13 +2500,8 @@ function Analytics({orders,inventory,ledgerEntries}){
       dayOrders.forEach(o=>{ if(o.customer)custBreakdown[o.customer]=(custBreakdown[o.customer]||0)+orderTotal(o,inventory); });
       const custList=Object.entries(custBreakdown).sort((a,b)=>b[1]-a[1]);
       const maxCust=custList.length?custList[0][1]:1;
-      const itemBreakdown={};
-      dayOrders.forEach(o=>(o.items||[]).forEach(it=>{
-        const baseUnit=inventory[it.name]?.unit||"kg";
-        itemBreakdown[it.name]=(itemBreakdown[it.name]||0)+toBaseQty(it.actual_qty??it.qty,it.unit,baseUnit);
-      }));
-      const itemList=Object.entries(itemBreakdown).sort((a,b)=>b[1]-a[1]).slice(0,8);
-      const maxItem=itemList.length?itemList[0][1]:1;
+      const itemList=salesByItem(dayOrders,inventory);
+      const maxItem=Math.max(1,...itemList.map(r=>r.units[r.baseUnit]||0));
       return <div style={{marginBottom:28}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:12,marginBottom:16}}>
           <div style={{fontFamily:FD,fontWeight:700,fontSize:18,color:T.ink}}>Daily Report</div>
@@ -2490,16 +2538,16 @@ function Analytics({orders,inventory,ledgerEntries}){
             }
           </div>
           <div style={{background:T.paperWhite,border:`1px solid ${T.line}`,borderRadius:3,padding:18}}>
-            <div style={{fontFamily:FD,fontWeight:700,fontSize:15,color:T.ink,marginBottom:14}}>Items dispatched</div>
-            {itemList.length===0?<div style={{color:T.inkMuted,fontSize:13,fontStyle:"italic"}}>No items for this date</div>:
-              itemList.map(([name,qty])=>(
-                <div key={name} style={{marginBottom:10}}>
+            <div style={{fontFamily:FD,fontWeight:700,fontSize:15,color:T.ink,marginBottom:14}}>Sale by item (delivered)</div>
+            {itemList.length===0?<div style={{color:T.inkMuted,fontSize:13,fontStyle:"italic"}}>No delivered items for this date</div>:
+              itemList.map(r=>(
+                <div key={r.name} style={{marginBottom:10}}>
                   <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
-                    <span style={{fontSize:13,fontWeight:600,color:T.ink}}>{name}</span>
-                    <span style={{fontFamily:FM,fontSize:12,color:T.inkMuted,fontWeight:600}}>{fmtQty(qty)} {inventory[name]?.unit||"kg"}</span>
+                    <span style={{fontSize:13,fontWeight:600,color:T.ink}}>{r.name}</span>
+                    <span style={{fontFamily:FM,fontSize:12,color:T.inkMuted,fontWeight:600}}>{fmtUnits(r.units)} · {fmtMoney(r.revenue)}</span>
                   </div>
                   <div style={{background:T.line,borderRadius:2,height:8,overflow:"hidden"}}>
-                    <div style={{width:`${Math.round(qty/maxItem*100)}%`,height:"100%",background:T.gold,borderRadius:2}}/>
+                    <div style={{width:`${Math.round((r.units[r.baseUnit]||0)/maxItem*100)}%`,height:"100%",background:T.gold,borderRadius:2}}/>
                   </div>
                 </div>
               ))
@@ -2609,29 +2657,34 @@ function Analytics({orders,inventory,ledgerEntries}){
           })
         }
       </div>
-      {/* Top items */}
-      <div style={{background:T.paperWhite,border:`1px solid ${T.line}`,borderRadius:3,padding:18}}>
-        <div style={{fontFamily:FD,fontWeight:700,fontSize:15,marginBottom:14,color:T.ink}}>Top items sold</div>
-        {topItems.length===0
-          ?<div style={{color:T.inkMuted,fontSize:13}}>No data</div>
-          :topItems.map(([name,qty])=>{
-            const maxVal=topItems[0][1];
-            return <div key={name} style={{marginBottom:10}}>
-              <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
-                <span style={{fontSize:13,fontWeight:600,color:T.ink}}>{name}</span>
-                <span style={{fontFamily:FM,color:T.inkMuted,fontWeight:600}}>{fmtQty(qty)} {inventory[name]?.unit||"kg"}</span>
-              </div>
-              <div style={{background:T.line,borderRadius:2,height:6}}>
-                <div style={{width:`${Math.round(qty/maxVal*100)}%`,height:"100%",background:T.gold,borderRadius:2}}/>
-              </div>
-            </div>;
-          })
-        }
-      </div>
+    </div>
+
+    {/* Sale by item */}
+    <div ref={itemsRef} style={{background:T.paperWhite,border:`1px solid ${T.line}`,borderRadius:3,padding:18,marginBottom:24}}>
+      <div style={{fontFamily:FD,fontWeight:700,fontSize:15,color:T.ink}}>Sale by item</div>
+      <div style={{fontSize:12,color:T.inkMuted,margin:"4px 0 12px"}}>Delivered orders, {periodLabel}. Tap an item for its price trend.</div>
+      {shownItems.length===0
+        ?<div style={{color:T.inkMuted,fontSize:13}}>No delivered sales {matchedItems.length?`of "${search}" `:""}in this period.</div>
+        :shownItems.map(r=>{
+          const open=openItem===r.name;
+          const sold=Object.values(r.days).reduce((a,d)=>({qty:a.qty+d.qty,amount:a.amount+d.amount}),{qty:0,amount:0});
+          return <div key={r.name} style={{borderTop:`1px solid ${T.line}`}}>
+            <button aria-expanded={open} onClick={()=>setOpenItem(open?null:r.name)} style={{display:"flex",width:"100%",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8,padding:"10px 0",background:"none",border:"none",cursor:"pointer",textAlign:"left",fontFamily:FB}}>
+              <span style={{fontSize:13,fontWeight:600,color:T.ink,flex:"1 1 140px"}}>{open?"▾":"▸"} {r.name}</span>
+              <span style={{fontFamily:FM,fontSize:12,color:T.inkMuted,fontWeight:600}}>{fmtUnits(r.units)}</span>
+              <span style={{fontFamily:FM,fontSize:12,color:T.inkMuted}}>avg {fmtRate(sold.qty>0?sold.amount/sold.qty:null)}/{r.baseUnit}</span>
+              <span style={{fontFamily:FM,fontSize:13,color:T.moss,fontWeight:700,minWidth:80,textAlign:"right"}}>{fmtMoney(r.revenue)}</span>
+            </button>
+            {open&&<div style={{background:T.paper,padding:12,marginBottom:10,borderRadius:3}}>
+              <PriceTrend data={priceTrend(r,monthPurchases)} unit={r.baseUnit}/>
+            </div>}
+          </div>;
+        })
+      }
     </div>
 
     {/* Customer statement */}
-    <div style={{background:T.paperWhite,border:`1px solid ${T.line}`,borderRadius:3,padding:20}}>
+    <div ref={statementRef} style={{background:T.paperWhite,border:`1px solid ${T.line}`,borderRadius:3,padding:20}}>
       <div style={{fontFamily:FD,fontWeight:700,fontSize:15,marginBottom:14,color:T.ink}}>Customer monthly statement</div>
       <div style={{display:"flex",gap:12,alignItems:"flex-end",marginBottom:16}}>
         <div style={{flex:1}}>
@@ -3021,6 +3074,7 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
   const [stFrom,setStFrom]=useState("");
   const [stTo,setStTo]=useState("");
   const [detailedSt,setDetailedSt]=useState(false);
+  const [salesOnlySt,setSalesOnlySt]=useState(false);
   const [editEntry,setEditEntry]=useState(null);
   const [editForm,setEditForm]=useState({amount:"",date:"",notes:"",entry_type:"gave"});
   const [editSaving,setEditSaving]=useState(false);
@@ -3206,6 +3260,85 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
       setTimeout(()=>w.print(),400);
     }
 
+    // Item lines under a sale in detailed printouts; trailing = empty cells after Amount
+    function orderItemRows(e,partyName,trailing){
+      const linkedOrder=orders.find(o=>o.id===e.linked_order_id);
+      if(!linkedOrder||e.entry_type!=="gave")return "";
+      return mergeItemsForDisplay(linkedOrder.items||[]).map(it=>{
+        const qty=it.actual_qty??it.qty;
+        const rate=getEffectiveRate(it,inventory,partyName);
+        const amt=calcAmountDisplay(it,inventory,partyName);
+        return `<tr style="background:#F8F6F0;">
+          <td style="padding-left:20px;font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${it.name}</td>
+          <td style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${it.display_qty||fmtQty(qty)} ${it.unit} @ ${fmtMoney(rate)}/${inventory[it.name]?.unit||"kg"}</td>
+          <td class="num" style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${fmtMoney(amt)}</td>
+          ${'<td style="border-bottom:1px solid #E1DACA;"></td>'.repeat(trailing)}
+        </tr>`;
+      }).join("");
+    }
+
+    // Sales only: no payments, opening balance or running balance
+    const salesInRange=inRange.filter(e=>e.entry_type==="gave");
+    const salesTotal=salesInRange.reduce((s,e)=>s+e.amount,0);
+
+    function printSalesStatement(){
+      const w=window.open("","_blank");
+      if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
+      w.document.write(`<html><head><meta charset="UTF-8"><title>Sales Statement — ${p.name}</title>
+      <style>${PRINT_STYLES}</style></head><body>
+        <div class="sheet">
+          <div class="letterhead">
+            <div>
+              <img class="logo" src="${COMPANY.logo}"/>
+              <div class="company-name">Exotic Greens</div>
+              <div class="company-sub">Fresh Exotic Vegetables</div>
+              <div class="company-sub">${COMPANY.phone1} · ${COMPANY.phone2}</div>
+            </div>
+            <div class="doc-meta">
+              <div class="doc-title">Sales Statement</div>
+              <div class="label">Period</div>
+              <div class="val" style="font-size:12px;">${stFrom||"Start"} → ${stTo||"Today"}</div>
+            </div>
+          </div>
+          <div class="billto">
+            <div class="label">${p.type}</div>
+            <div class="name">${p.name}</div>
+          </div>
+          <table>
+            <thead><tr><th>Date</th><th>Description</th><th class="num">Amount</th></tr></thead>
+            <tbody>
+              ${salesInRange.map(e=>`<tr>
+                <td class="mono" style="font-size:12px;">${e.date}</td>
+                <td>${e.notes||"Sale"}</td>
+                <td class="num">${fmtMoney(e.amount)}</td>
+              </tr>${detailedSt?orderItemRows(e,p.name,0):""}`).join("")}
+            </tbody>
+          </table>
+          <div class="totals">
+            <div class="totals-box">
+              <div class="grand"><span class="gl">Total sales</span><span class="gv">${fmtMoney(salesTotal)}</span></div>
+            </div>
+          </div>
+          <div class="footer">
+            <div><div class="thanks">Thank you for your business.</div><div class="thanks-sub">Exotic Greens — Fresh Exotic Vegetables</div></div>
+          </div>
+        </div>
+        <div class="printbar"><button onclick="window.print()">Print statement</button></div>
+      </body></html>`);
+      w.document.close();
+      setTimeout(()=>w.print(),400);
+    }
+
+    function downloadSalesExcel(){
+      const rows=salesInRange.map(e=>({Date:e.date,Description:e.notes||"Sale",Amount:e.amount}));
+      rows.push({Date:"",Description:"Total sales",Amount:salesTotal});
+      const ws=XLSX.utils.json_to_sheet(rows);
+      ws["!cols"]=[{wch:12},{wch:28},{wch:14}];
+      const wb=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb,ws,"Sales");
+      XLSX.writeFile(wb,`sales-statement-${p.name.replace(/\s+/g,"-")}-${today()}.xlsx`);
+    }
+
     function printDetailedStatement(){
       let running=periodOpeningBalance;
       const rows=inRange.map(e=>{
@@ -3244,21 +3377,7 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <tbody>
               ${stFrom?`<tr><td colspan="4" style="font-weight:600;">Opening balance</td><td class="num" style="font-weight:600;">${fmtMoney(Math.abs(periodOpeningBalance))} ${periodOpeningBalance>=0?"Dr":"Cr"}</td></tr>`:""}
               ${rows.map(e=>{
-                const linkedOrder=orders.find(o=>o.id===e.linked_order_id);
-                const itemRows=linkedOrder&&e.entry_type==="gave"
-                  ?mergeItemsForDisplay(linkedOrder.items||[]).map(it=>{
-                      const qty=it.actual_qty??it.qty;
-                      const rate=getEffectiveRate(it,inventory,p.name);
-                      const amt=calcAmountDisplay(it,inventory,p.name);
-                      return `<tr style="background:#F8F6F0;">
-                        <td style="padding-left:20px;font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${it.name}</td>
-                        <td style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${it.display_qty||fmtQty(qty)} ${it.unit} @ ${fmtMoney(rate)}/${inventory[it.name]?.unit||"kg"}</td>
-                        <td class="num" style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${fmtMoney(amt)}</td>
-                        <td style="border-bottom:1px solid #E1DACA;"></td>
-                        <td style="border-bottom:1px solid #E1DACA;"></td>
-                      </tr>`;
-                    }).join("")
-                  :"";
+                const itemRows=orderItemRows(e,p.name,2);
                 return `<tr>
                   <td class="mono" style="font-size:12px;">${e.date}</td>
                   <td>${e.notes||(e.entry_type==="gave"?"Debit":"Credit")}</td>
@@ -3388,8 +3507,12 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <input type="checkbox" checked={detailedSt} onChange={e=>setDetailedSt(e.target.checked)}/>
             Detailed (show items)
           </label>
-          <button onClick={()=>detailedSt?printDetailedStatement():printStatement()} style={{...BTN(),background:T.moss,color:T.paperWhite}}>Print / PDF</button>
-          <button onClick={downloadStatementExcel} style={{...BTN(),border:`1px solid ${T.line}`,background:"transparent",color:T.ink}}>Excel</button>
+          {p.type==="customer"&&<label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,color:T.ink,cursor:"pointer",paddingBottom:2}}>
+            <input type="checkbox" checked={salesOnlySt} onChange={e=>setSalesOnlySt(e.target.checked)}/>
+            Sales only
+          </label>}
+          <button onClick={()=>salesOnlySt&&p.type==="customer"?printSalesStatement():detailedSt?printDetailedStatement():printStatement()} style={{...BTN(),background:T.moss,color:T.paperWhite}}>Print / PDF</button>
+          <button onClick={()=>salesOnlySt&&p.type==="customer"?downloadSalesExcel():downloadStatementExcel()} style={{...BTN(),border:`1px solid ${T.line}`,background:"transparent",color:T.ink}}>Excel</button>
           {(stFrom||stTo)&&<button onClick={()=>{setStFrom("");setStTo("");}} style={{...BTN(),border:"none",background:"transparent",color:T.inkMuted,fontSize:12}}>Clear dates</button>}
         </div>
       </div>
