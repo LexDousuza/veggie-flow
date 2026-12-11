@@ -125,6 +125,11 @@ function logActivity(user,action,details){
 // already rounds to. Without maximumFractionDigits, toLocaleString defaults to up to 3
 // fraction digits, so accumulated float error from qty*rate sums showed up as inconsistent,
 // meaningless decimals like ₹96,824.3 or ₹52,923.166 depending on the underlying math.
+// Case- and spacing-insensitive, so "hotel  Oberoi " counts as "Hotel Oberoi".
+function findCustomer(list,name){
+  const key=v=>(v||"").trim().replace(/\s+/g," ").toLowerCase();
+  return key(name)?(list||[]).find(c=>key(c.name)===key(name)):undefined;
+}
 function fmtMoney(n){ return "₹"+(n||0).toLocaleString("en-IN",{maximumFractionDigits:0}); }
 
 // A full-resolution phone photo used as a logo (several MB) gets stored as
@@ -948,10 +953,12 @@ function OrderForm({initial,inventory,onSave,onClose,savedCustomers,onSaveCustom
         </div>;
       })()}
 
-      {!isEdit&&<label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:T.inkMuted,cursor:"pointer",marginBottom:16}}>
+      {!isEdit&&(findCustomer(savedCustomers,form.customer)
+        ?<div style={{fontSize:12,color:T.moss,fontWeight:600,marginBottom:16}}>✓ "{findCustomer(savedCustomers,form.customer).name}" is already a saved customer</div>
+        :<label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:T.inkMuted,cursor:"pointer",marginBottom:16}}>
         <input type="checkbox" checked={saveCustomer} onChange={e=>setSaveCustomer(e.target.checked)}/>
         Save "{form.customer||"this customer"}" as a regular customer for quick selection next time
-      </label>}
+      </label>)}
 
       <label style={{display:"flex",alignItems:"center",gap:8,fontSize:13,cursor:"pointer",marginBottom:16,padding:"10px 14px",borderRadius:3,border:`1px solid ${form.is_cash?T.gold:T.line}`,background:form.is_cash?"#FBF6E9":T.paperWhite,color:form.is_cash?T.moss:T.inkMuted,fontWeight:form.is_cash?700:400}}>
         <input type="checkbox" checked={!!form.is_cash} onChange={e=>setField("is_cash",e.target.checked)}/>
@@ -2079,10 +2086,12 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
         })()}
 
         <div style={{display:"flex",gap:16,marginBottom:18,flexWrap:"wrap"}}>
-          <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:T.inkMuted,cursor:"pointer"}}>
-            <input type="checkbox" checked={saveCustomer} onChange={e=>setSaveCustomer(e.target.checked)}/>
-            Save "{order.customer||"this customer"}" as a regular customer
-          </label>
+          {findCustomer(savedCustomers,order.customer)
+            ?<div style={{fontSize:12,color:T.moss,fontWeight:600}}>✓ "{findCustomer(savedCustomers,order.customer).name}" is already a saved customer</div>
+            :<label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:T.inkMuted,cursor:"pointer"}}>
+              <input type="checkbox" checked={saveCustomer} onChange={e=>setSaveCustomer(e.target.checked)}/>
+              Save "{order.customer||"this customer"}" as a regular customer
+            </label>}
           <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,cursor:"pointer",color:order.is_cash?T.moss:T.inkMuted,fontWeight:order.is_cash?700:400}}>
             <input type="checkbox" checked={!!order.is_cash} onChange={e=>setField("is_cash",e.target.checked)}/>
             💵 Cash payment (local/walk-in — auto-clears balance)
@@ -2689,10 +2698,7 @@ function Analytics({orders,inventory,ledgerEntries}){
       <div style={{display:"flex",gap:12,alignItems:"flex-end",marginBottom:16}}>
         <div style={{flex:1}}>
           <label style={IL}>Select customer</label>
-          <select value={selectedCustomer} onChange={e=>setSelectedCustomer(e.target.value)} style={II}>
-            <option value="">— choose customer —</option>
-            {customers.map(c=><option key={c}>{c}</option>)}
-          </select>
+          <SearchSelect options={customers} value={selectedCustomer} onChange={setSelectedCustomer} placeholder="— search customer —"/>
         </div>
         {selectedCustomer&&<button onClick={printStatement} style={{...BTN(),background:T.moss,color:T.paperWhite}}>Print statement</button>}
       </div>
@@ -4051,8 +4057,10 @@ function AdminPanel({logo,onLogoChange,savedCustomers,onSaveCustomer,onDeleteCus
     });
   }
 
+  const duplicate=findCustomer(savedCustomers,newCust.name);
+
   function addCustomer(){
-    if(!newCust.name.trim())return;
+    if(!newCust.name.trim()||duplicate)return;
     onSaveCustomer(newCust);
     setNewCust({name:"",business:"",phone:"",delivery_location:""});
   }
@@ -4091,7 +4099,10 @@ function AdminPanel({logo,onLogoChange,savedCustomers,onSaveCustomer,onDeleteCus
           </div>
         ))}
       </div>
-      <button onClick={addCustomer} disabled={!newCust.name.trim()} style={{...BTN(),background:T.moss,color:T.paperWhite,marginBottom:16}}>+ Add customer</button>
+      {duplicate&&<div role="alert" style={{background:"#F3E3DC",color:T.clay,padding:"10px 14px",borderRadius:2,marginBottom:12,fontSize:13,borderLeft:`3px solid ${T.clay}`}}>
+        "{duplicate.name}" already exists{duplicate.phone?` (${duplicate.phone})`:""} — no need to add them again.
+      </div>}
+      <button onClick={addCustomer} disabled={!newCust.name.trim()||!!duplicate} style={{...BTN(),background:T.moss,color:T.paperWhite,marginBottom:16}}>+ Add customer</button>
 
       {savedCustomers?.length>0
         ?<div style={{display:"grid",gap:6}}>
@@ -4463,9 +4474,10 @@ export default function App(){
 
   async function addSavedCustomer(customer){
     if(!customer.name?.trim())return;
-    const exists=savedCustomers.find(c=>c.name.toLowerCase()===customer.name.toLowerCase());
-    if(exists)return;
+    const exists=findCustomer(savedCustomers,customer.name);
+    if(exists){showToast(`"${exists.name}" is already a saved customer`,"error");return;}
     const{data,error}=await supabase.from("saved_customers").insert([customer]).select();
+    if(error)showToast("Couldn't save the customer: "+error.message,"error");
     if(!error&&data)setSavedCustomers(prev=>[...prev,data[0]].sort((a,b)=>a.name.localeCompare(b.name)));
   }
 
@@ -4580,7 +4592,13 @@ export default function App(){
   async function handleDelete(id){
     if(!window.confirm("Delete this order permanently?"))return;
     const order=orders.find(o=>o.id===id);
-    await supabase.from("orders").delete().eq("id",id);
+    // .select() returns the removed rows — a delete blocked by database permissions
+    // reports no error, just zero rows, and the order would reappear on the next fetch.
+    const{data:removed,error}=await supabase.from("orders").delete().eq("id",id).select();
+    if(error||!removed?.length){
+      showToast("Order was NOT deleted: "+(error?.message||"the database refused it"),"error");
+      return;
+    }
     // Also remove any ledger entries linked to this order
     await supabase.from("ledger_entries").delete().eq("linked_order_id",id);
     setOrders(prev=>prev.filter(o=>o.id!==id));
