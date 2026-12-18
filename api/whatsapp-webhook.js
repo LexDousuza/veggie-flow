@@ -44,6 +44,12 @@ function verifyTwilioSignature(req, rawBody) {
   return crypto.timingSafeEqual(expectedBuf, givenBuf);
 }
 
+// The TwiML reply echoes AI-parsed message text; escape it so a crafted message
+// can't close <Message> and inject TwiML verbs (e.g. send texts to other numbers).
+function xmlEsc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" }[c]));
+}
+
 function today() {
   return new Date().toISOString().split("T")[0];
 }
@@ -282,7 +288,7 @@ module.exports = async function handler(req, res) {
       console.error("Supabase insert error:", error);
       res.setHeader("Content-Type", "text/xml");
       res.status(200).send(
-        `<Response><Message>⚠️ Order received but failed to save: ${error.message}</Message></Response>`
+        `<Response><Message>⚠️ Order received but failed to save: ${xmlEsc(error.message)}</Message></Response>`
       );
       return;
     }
@@ -293,7 +299,7 @@ module.exports = async function handler(req, res) {
 
     res.setHeader("Content-Type", "text/xml");
     res.status(200).send(
-      `<Response><Message>✅ Order ${orderId} created for ${clean.customer || "customer"}!\nItems: ${itemsSummary}\nDelivery: ${clean.deliveryDate || tomorrowDate()}</Message></Response>`
+      `<Response><Message>✅ Order ${orderId} created for ${xmlEsc(clean.customer || "customer")}!\nItems: ${xmlEsc(itemsSummary)}\nDelivery: ${clean.deliveryDate || tomorrowDate()}</Message></Response>`
     );
   } catch (err) {
     console.error("Webhook error:", err);
@@ -303,3 +309,6 @@ module.exports = async function handler(req, res) {
     );
   }
 };
+
+// Exposed for tests; set after the handler assignment above, which replaces module.exports.
+module.exports.xmlEsc = xmlEsc;

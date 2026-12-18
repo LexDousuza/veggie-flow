@@ -574,7 +574,13 @@ const PRINT_STYLES = `
   }
 `;
 
-function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
+// Print windows are same-origin about:blank pages built with document.write, so any
+// order/party text (much of it from WhatsApp) must be escaped before it goes in.
+export function esc(v){
+  return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+export function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
   const items=mergeItemsForDisplay(order.items||[]);
   const total=orderTotal(order,inventory);
   const billNo=order.id;
@@ -593,7 +599,7 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
 
   const w=window.open("","_blank");
   if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-  w.document.write(`<html><head><meta charset="UTF-8"><title>Bill ${billNo} — Exotic Greens</title>
+  w.document.write(`<html><head><meta charset="UTF-8"><title>Bill ${esc(billNo)} — Exotic Greens</title>
   <style>${PRINT_STYLES}</style></head><body>
     <div class="sheet">
       <div class="letterhead">
@@ -610,17 +616,17 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
         <div class="doc-meta">
           <div class="doc-title">Bill</div>
           <div class="label">Bill No.</div>
-          <div class="val">${billNo}</div>
+          <div class="val">${esc(billNo)}</div>
           <div class="label">Date</div>
-          <div class="val">${billDate}</div>
+          <div class="val">${esc(billDate)}</div>
         </div>
       </div>
 
       <div class="billto">
         <div class="label">Billed to</div>
-        <div class="name">${order.customer||"–"}</div>
-        ${order.business?`<div class="sub">${order.business}</div>`:""}
-        ${order.delivery_location?`<div class="sub">${order.delivery_location}</div>`:""}
+        <div class="name">${esc(order.customer||"–")}</div>
+        ${order.business?`<div class="sub">${esc(order.business)}</div>`:""}
+        ${order.delivery_location?`<div class="sub">${esc(order.delivery_location)}</div>`:""}
       </div>
 
       <table>
@@ -647,9 +653,9 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
               rateDisplay=`${fmtMoney(rate)}/${baseUnit}`;
             }
             return `<tr>
-              <td><span style="color:#999;font-size:10px;margin-right:6px;">${idx+1}.</span>${it.name}</td>
-              <td class="num">${qtyDisplay}</td>
-              <td class="num">${rateDisplay}</td>
+              <td><span style="color:#999;font-size:10px;margin-right:6px;">${idx+1}.</span>${esc(it.name)}</td>
+              <td class="num">${esc(qtyDisplay)}</td>
+              <td class="num">${esc(rateDisplay)}</td>
               <td class="num">${fmtMoney(amt)}</td>
             </tr>`;
           }).join("")}
@@ -694,7 +700,7 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
 
       ${isCash?`<div style="text-align:right;font-size:10px;font-family:'IBM Plex Mono',monospace;color:#2D4A3A;margin-bottom:12px;font-weight:700;">✓ CASH PAYMENT — PAID IN FULL</div>`:""}
 
-      ${order.notes?`<div class="notes">${order.notes}</div>`:""}
+      ${order.notes?`<div class="notes">${esc(order.notes)}</div>`:""}
 
       <div class="footer">
         <div>
@@ -1191,7 +1197,7 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
       const bill=orderBill(o);
       return `
       <div class="box">
-        <div class="box-header">Supply <strong>${o.customer||"Unknown"}</strong></div>
+        <div class="box-header">Supply <strong>${esc(o.customer||"Unknown")}</strong></div>
         <table>
           <thead><tr>
             <th class="col-actual">Actual wt.</th>
@@ -1204,8 +1210,8 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
             const qty=it.actual_qty??it.qty;
             return `<tr>
               <td class="col-actual"></td>
-              <td class="col-item"><strong>${it.name}</strong></td>
-              <td class="col-qty">${it.display_qty||fmtQty(qty)}${it.unit}</td>
+              <td class="col-item"><strong>${esc(it.name)}</strong></td>
+              <td class="col-qty">${esc(it.display_qty||fmtQty(qty))}${esc(it.unit)}</td>
               <td class="col-rate"></td>
             </tr>`;
           }).join("")}
@@ -1219,7 +1225,7 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
 
     const w=window.open("","_blank");
     if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-    w.document.write(`<html><head><meta charset="UTF-8"><title>Supply Sheet ${date}</title>
+    w.document.write(`<html><head><meta charset="UTF-8"><title>Supply Sheet ${esc(date)}</title>
     <style>
       body{font-family:Arial,sans-serif;padding:10px 12px;background:#fff;font-size:13px;}
       h2{text-align:center;margin-bottom:2px;font-size:17px;}
@@ -1244,7 +1250,7 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
       }
     </style></head><body>
     <h2>।। Exotic Greens ।। Supply Sheet</h2>
-    <div class="date">${date}</div>
+    <div class="date">${esc(date)}</div>
     <div class="grid">${boxes}</div>
     <br/><button onclick="window.print()" style="display:block;margin:0 auto;padding:8px 24px;background:#2D4A3A;color:#fff;border:none;border-radius:3px;cursor:pointer;font-size:13px;">Print</button>
     </body></html>`);
@@ -1401,13 +1407,13 @@ function PackingListView({orders,onlyDate,onUpdateActualQty,inventory}){
     .row{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #eee;}
     @media print{button{display:none;}}</style></head><body>
     <h2>Exotic Greens — Packing List</h2>
-    <div class="sub">${onlyDate?`Delivery date: ${onlyDate}`:"All pending orders"} · Generated ${new Date().toLocaleString()}${selectedItems.length>0?` · Filtered: ${selectedItems.length} items`:""}</div>
+    <div class="sub">${onlyDate?`Delivery date: ${esc(onlyDate)}`:"All pending orders"} · Generated ${new Date().toLocaleString()}${selectedItems.length>0?` · Filtered: ${selectedItems.length} items`:""}</div>
     ${visibleItems.map(name=>{
       const rows=byItem[name];
       const totalQty=rows.reduce((s,r)=>s+r.qty,0);
       return `<div class="item">
-        <div class="item-name">${name} — Total: ${fmtQty(totalQty)}${rows[0]?.unit||""}</div>
-        ${rows.map(r=>`<div class="row"><span>${r.customer} (${r.orderId})</span><span>${fmtQty(r.qty)}${r.unit}</span></div>`).join("")}
+        <div class="item-name">${esc(name)} — Total: ${fmtQty(totalQty)}${esc(rows[0]?.unit)}</div>
+        ${rows.map(r=>`<div class="row"><span>${esc(r.customer)} (${esc(r.orderId)})</span><span>${fmtQty(r.qty)}${esc(r.unit)}</span></div>`).join("")}
       </div>`;
     }).join("")}
     <br/><button onclick="window.print()">Print</button>
@@ -2425,7 +2431,7 @@ function Analytics({orders,inventory,ledgerEntries}){
     const total=co.reduce((s,o)=>s+orderTotal(o,inventory),0);
     const w=window.open("","_blank");
     if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-    w.document.write(`<html><head><meta charset="UTF-8"><title>Statement ${periodLabel} — ${selectedCustomer}</title>
+    w.document.write(`<html><head><meta charset="UTF-8"><title>Statement ${esc(periodLabel)} — ${esc(selectedCustomer)}</title>
     <style>${PRINT_STYLES}</style></head><body>
       <div class="sheet">
         <div class="letterhead">
@@ -2438,22 +2444,22 @@ function Analytics({orders,inventory,ledgerEntries}){
           <div class="doc-meta">
             <div class="doc-title">Statement</div>
             <div class="label">Period</div>
-            <div class="val">${periodLabel}</div>
+            <div class="val">${esc(periodLabel)}</div>
           </div>
         </div>
 
         <div class="billto">
           <div class="label">Customer</div>
-          <div class="name">${selectedCustomer}</div>
+          <div class="name">${esc(selectedCustomer)}</div>
         </div>
 
         <table>
           <thead><tr><th>Date</th><th>Bill No.</th><th>Items</th><th class="num">Amount</th></tr></thead>
           <tbody>
             ${co.map(o=>`<tr>
-              <td>${o.order_date||"–"}</td>
-              <td class="mono">${o.id}</td>
-              <td style="font-size:12px;color:#6B6F62;">${(o.items||[]).map(it=>`${it.name} ${fmtQty(it.actual_qty??it.qty)}${it.unit}`).join(", ")}</td>
+              <td>${esc(o.order_date||"–")}</td>
+              <td class="mono">${esc(o.id)}</td>
+              <td style="font-size:12px;color:#6B6F62;">${(o.items||[]).map(it=>`${esc(it.name)} ${fmtQty(it.actual_qty??it.qty)}${esc(it.unit)}`).join(", ")}</td>
               <td class="num">${fmtMoney(orderTotal(o,inventory))}</td>
             </tr>`).join("")}
           </tbody>
@@ -3201,7 +3207,7 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
       const closing=rows.length?rows[rows.length-1].running:periodOpeningBalance;
       const w=window.open("","_blank");
       if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-      w.document.write(`<html><head><meta charset="UTF-8"><title>Statement — ${p.name}</title>
+      w.document.write(`<html><head><meta charset="UTF-8"><title>Statement — ${esc(p.name)}</title>
       <style>${PRINT_STYLES}</style></head><body>
         <div class="sheet">
           <div class="letterhead">
@@ -3214,13 +3220,13 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <div class="doc-meta">
               <div class="doc-title">Statement</div>
               <div class="label">Period</div>
-              <div class="val" style="font-size:12px;">${stFrom||"Start"} → ${stTo||"Today"}</div>
+              <div class="val" style="font-size:12px;">${esc(stFrom||"Start")} → ${esc(stTo||"Today")}</div>
             </div>
           </div>
 
           <div class="billto">
-            <div class="label">${p.type}</div>
-            <div class="name">${p.name}</div>
+            <div class="label">${esc(p.type)}</div>
+            <div class="name">${esc(p.name)}</div>
           </div>
 
           <table>
@@ -3228,8 +3234,8 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <tbody>
               ${stFrom?`<tr><td colspan="4" style="font-weight:600;">Opening balance</td><td class="num" style="font-weight:600;">${fmtMoney(Math.abs(periodOpeningBalance))} ${periodOpeningBalance>=0?"Dr":"Cr"}</td></tr>`:""}
               ${rows.map(e=>`<tr>
-                <td class="mono" style="font-size:12px;">${e.date}</td>
-                <td>${e.notes||(e.entry_type==="gave"?"Debit":"Credit")}</td>
+                <td class="mono" style="font-size:12px;">${esc(e.date)}</td>
+                <td>${esc(e.notes||(e.entry_type==="gave"?"Debit":"Credit"))}</td>
                 <td class="num">${e.entry_type==="gave"?fmtMoney(e.amount):""}</td>
                 <td class="num">${e.entry_type==="got"?fmtMoney(e.amount):""}</td>
                 <td class="num">${fmtMoney(Math.abs(e.running))} ${e.running>=0?"Dr":"Cr"}</td>
@@ -3269,8 +3275,8 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
         const rate=getEffectiveRate(it,inventory,partyName);
         const amt=calcAmountDisplay(it,inventory,partyName);
         return `<tr style="background:#F8F6F0;">
-          <td style="padding-left:20px;font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${it.name}</td>
-          <td style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${it.display_qty||fmtQty(qty)} ${it.unit} @ ${fmtMoney(rate)}/${inventory[it.name]?.unit||"kg"}</td>
+          <td style="padding-left:20px;font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${esc(it.name)}</td>
+          <td style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${esc(it.display_qty||fmtQty(qty))} ${esc(it.unit)} @ ${fmtMoney(rate)}/${esc(inventory[it.name]?.unit||"kg")}</td>
           <td class="num" style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${fmtMoney(amt)}</td>
           ${'<td style="border-bottom:1px solid #E1DACA;"></td>'.repeat(trailing)}
         </tr>`;
@@ -3284,7 +3290,7 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
     function printSalesStatement(){
       const w=window.open("","_blank");
       if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-      w.document.write(`<html><head><meta charset="UTF-8"><title>Sales Statement — ${p.name}</title>
+      w.document.write(`<html><head><meta charset="UTF-8"><title>Sales Statement — ${esc(p.name)}</title>
       <style>${PRINT_STYLES}</style></head><body>
         <div class="sheet">
           <div class="letterhead">
@@ -3297,19 +3303,19 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <div class="doc-meta">
               <div class="doc-title">Sales Statement</div>
               <div class="label">Period</div>
-              <div class="val" style="font-size:12px;">${stFrom||"Start"} → ${stTo||"Today"}</div>
+              <div class="val" style="font-size:12px;">${esc(stFrom||"Start")} → ${esc(stTo||"Today")}</div>
             </div>
           </div>
           <div class="billto">
-            <div class="label">${p.type}</div>
-            <div class="name">${p.name}</div>
+            <div class="label">${esc(p.type)}</div>
+            <div class="name">${esc(p.name)}</div>
           </div>
           <table>
             <thead><tr><th>Date</th><th>Description</th><th class="num">Amount</th></tr></thead>
             <tbody>
               ${salesInRange.map(e=>`<tr>
-                <td class="mono" style="font-size:12px;">${e.date}</td>
-                <td>${e.notes||"Sale"}</td>
+                <td class="mono" style="font-size:12px;">${esc(e.date)}</td>
+                <td>${esc(e.notes||"Sale")}</td>
                 <td class="num">${fmtMoney(e.amount)}</td>
               </tr>${detailedSt?orderItemRows(e,p.name,0):""}`).join("")}
             </tbody>
@@ -3348,7 +3354,7 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
       const closing=rows.length?rows[rows.length-1].running:periodOpeningBalance;
       const w=window.open("","_blank");
       if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-      w.document.write(`<html><head><meta charset="UTF-8"><title>Detailed Statement — ${p.name}</title>
+      w.document.write(`<html><head><meta charset="UTF-8"><title>Detailed Statement — ${esc(p.name)}</title>
       <style>${PRINT_STYLES}
         .detail-row{background:#F8F6F0;border-left:3px solid #E1DACA;padding:6px 10px;margin-top:2px;font-size:11px;}
         .detail-item{display:flex;justify-content:space-between;padding:2px 0;color:#6B6F62;}
@@ -3365,12 +3371,12 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <div class="doc-meta">
               <div class="doc-title">Detailed Statement</div>
               <div class="label">Period</div>
-              <div class="val" style="font-size:12px;">${stFrom||"Start"} → ${stTo||"Today"}</div>
+              <div class="val" style="font-size:12px;">${esc(stFrom||"Start")} → ${esc(stTo||"Today")}</div>
             </div>
           </div>
           <div class="billto">
-            <div class="label">${p.type}</div>
-            <div class="name">${p.name}</div>
+            <div class="label">${esc(p.type)}</div>
+            <div class="name">${esc(p.name)}</div>
           </div>
           <table>
             <thead><tr><th>Date</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th></tr></thead>
@@ -3379,8 +3385,8 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
               ${rows.map(e=>{
                 const itemRows=orderItemRows(e,p.name,2);
                 return `<tr>
-                  <td class="mono" style="font-size:12px;">${e.date}</td>
-                  <td>${e.notes||(e.entry_type==="gave"?"Debit":"Credit")}</td>
+                  <td class="mono" style="font-size:12px;">${esc(e.date)}</td>
+                  <td>${esc(e.notes||(e.entry_type==="gave"?"Debit":"Credit"))}</td>
                   <td class="num">${e.entry_type==="gave"?fmtMoney(e.amount):""}</td>
                   <td class="num">${e.entry_type==="got"?fmtMoney(e.amount):""}</td>
                   <td class="num">${fmtMoney(Math.abs(e.running))} ${e.running>=0?"Dr":"Cr"}</td>
