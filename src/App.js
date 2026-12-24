@@ -1043,6 +1043,11 @@ function OrderForm({initial,inventory,onSave,onClose,savedCustomers,onSaveCustom
 }
 
 // ─── ORDER CARD ───────────────────────────────────────────────────────────────
+// Undated pending orders go first, so "Load more" never hides them. Undated delivered ones sort by order date.
+export function newestFirstKey(o){
+  return o.delivery_date||(o.status==="Delivered"?o.order_date||"":"9999");
+}
+
 // memo: without it every card re-renders on each search keystroke, despite useDeferredValue.
 const OrderCard=memo(function OrderCard({order,inventory,onView,onEdit,onDelete,onUpdateStatus,onPrint,userRole,onMarkPaid,ledgerEntries,onRecordPayment}){
   const isDelivered=order.status==="Delivered";
@@ -1583,7 +1588,7 @@ function Dashboard({orders,inventory,onUpdateStatus,onView,onEdit,onDelete,onPri
     .sort((a,b)=>{
       switch(sortBy){
         case "delivery_date": return (a.delivery_date||"9999").localeCompare(b.delivery_date||"9999");
-        case "delivery_date_desc": return (b.delivery_date||"9999").localeCompare(a.delivery_date||"9999"); // undated first, so they are never hidden behind "Load more"
+        case "delivery_date_desc": return newestFirstKey(b).localeCompare(newestFirstKey(a));
         case "customer": return (a.customer||"").localeCompare(b.customer||"");
         case "created_at_desc": return (b.created_at||"").localeCompare(a.created_at||"");
         default: return 0;
