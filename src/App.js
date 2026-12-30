@@ -46,6 +46,9 @@ export function mergeRows(prev,ids,rows,keys){
   });
 }
 
+// Printed pages are built as HTML strings, and order text comes from WhatsApp senders.
+export function esc(v){ return String(v??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"); }
+
 // ─── COMPANY INFO ─────────────────────────────────────────────────────────────
 const COMPANY = {
   name: "Exotic Greens",
@@ -116,8 +119,8 @@ const STATUS_CFG = {
   "Delivered": {color:"#3D5C2D",bg:"#E1EAD6",dot:"#5C8A3D"},
 };
 
-function today(){ return new Date().toISOString().split("T")[0]; }
-function tomorrow(){ const d=new Date(); d.setDate(d.getDate()+1); return d.toISOString().split("T")[0]; }
+// India time (UTC+5:30, no daylight saving) — plain UTC gave yesterday's date before 5:30 am.
+export function today(plusDays=0){ return new Date(Date.now()+330*60000+plusDays*86400000).toISOString().split("T")[0]; }
 function genId(){ return "PK-"+Math.floor(100000+Math.random()*900000); }
 // genId() is a random 6-digit id with no uniqueness guarantee — on a rare
 // collision (Postgres unique-violation 23505), regenerate and retry instead
@@ -239,14 +242,38 @@ function fmtQty(n){
 // anything that doesn't match — independent of what the AI itself claims.
 function validateItemsAgainstCatalog(items,inventory){
   const catalog=Object.keys(inventory).length?Object.keys(inventory):DEFAULT_ITEMS;
-  const catalogLower=catalog.map(n=>n.toLowerCase());
+  // Some saved names have stray spaces ("Avocado "), so trim both sides.
+  const key=n=>(n||"").replace(/\s+/g," ").trim().toLowerCase();
+  const catalogLower=catalog.map(key);
   return (items||[]).map(it=>{
-    const idx=catalogLower.indexOf((it.name||"").toLowerCase().trim());
+    const idx=catalogLower.indexOf(key(it.name));
+    if(!it.name)return it;
     if(idx===-1){
       return {...it,_unmatched:true};
     }
     return {...it,name:catalog[idx],_unmatched:false};
   });
+}
+
+// Rough count of the order lines in a typed message: comma/line separated parts holding a quantity.
+// shortcut: two items with no separator or unit, or a stray number, can miscount; it only warns.
+export function countOrderLines(message){
+  return (message||"").split(/[\n,;&]|\band\b/i).reduce((total,part)=>{
+    const p=part.replace(/\d+(\.\d+)?\s*(kgs?)?\s*\+\s*/gi,"")          // "5+5" is one quantity
+      .replace(/^\s*\d+[.)]\s+/,"")                                    // list numbering
+      .replace(/\d{6,}|\d{1,2}([:.]\d{2})?\s*(am|pm)\b|\d+(st|nd|rd|th)\b/gi,""); // phone, time, date
+    if(!/\d/.test(p)||!/[a-z]{3}/i.test(p.replace(/\b(kgs?|gms?|grams?|pcs?|pkts?|nos|box(es)?)\b/gi,"")))return total;
+    const withUnit=p.match(/\d\s*(kgs?|gms?|g|grams?|pcs?|pieces?|pkts?|packets?|bunch(es)?|box(es)?|crates?)\b/gi);
+    return total+Math.max(1,withUnit?withUnit.length:0);
+  },0);
+}
+
+function ItemCount({items,message}){
+  const found=items.filter(it=>it.name).length;
+  const expected=countOrderLines(message);
+  return <div role="status" style={{fontSize:12,marginBottom:8,color:expected>found?T.clay:T.inkMuted,fontWeight:expected>found?700:400}}>
+    {found} item{found===1?"":"s"}{expected>found?` — the message seems to have ${expected}. Check for missing items.`:""}
+  </div>;
 }
 
 // Rate is always stored per the item's base unit (usually kg). Convert qty to that
@@ -474,11 +501,11 @@ async function callParseOrder(body){
   if(!r.ok||d.error){console.error("Order parsing error:",d.error);throw new Error(d.error||"AI parsing failed");}
   return d.data;
 }
-async function parseText(message){
-  return callParseOrder({mode:"text",message});
+async function parseText(message,catalog){
+  return callParseOrder({mode:"text",message,catalog});
 }
-async function parseImage(base64){
-  return callParseOrder({mode:"image",imageBase64:base64});
+async function parseImage(base64,catalog){
+  return callParseOrder({mode:"image",imageBase64:base64,catalog});
 }
 
 // ─── LOGIN ────────────────────────────────────────────────────────────────────
@@ -618,12 +645,12 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
 
   const w=window.open("","_blank");
   if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-  w.document.write(`<html><head><meta charset="UTF-8"><title>Bill ${billNo} — Exotic Greens</title>
+  w.document.write(`<html><head><meta charset="UTF-8"><title>Bill ${esc(billNo)} — Exotic Greens</title>
   <style>${PRINT_STYLES}</style></head><body>
     <div class="sheet">
       <div class="letterhead">
         <div>
-          <img class="logo" src="${COMPANY.logo}"/>
+          <img class="logo" src="${esc(COMPANY.logo)}"/>
           <div class="company-name">Exotic Greens</div>
           <div class="company-sub">Fresh Exotic Vegetables</div>
           <div class="company-sub">${COMPANY.phone1} · ${COMPANY.phone2}</div>
@@ -635,17 +662,17 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
         <div class="doc-meta">
           <div class="doc-title">Bill</div>
           <div class="label">Bill No.</div>
-          <div class="val">${billNo}</div>
+          <div class="val">${esc(billNo)}</div>
           <div class="label">Date</div>
-          <div class="val">${billDate}</div>
+          <div class="val">${esc(billDate)}</div>
         </div>
       </div>
 
       <div class="billto">
         <div class="label">Billed to</div>
-        <div class="name">${order.customer||"–"}</div>
-        ${order.business?`<div class="sub">${order.business}</div>`:""}
-        ${order.delivery_location?`<div class="sub">${order.delivery_location}</div>`:""}
+        <div class="name">${esc(order.customer||"–")}</div>
+        ${order.business?`<div class="sub">${esc(order.business)}</div>`:""}
+        ${order.delivery_location?`<div class="sub">${esc(order.delivery_location)}</div>`:""}
       </div>
 
       <table>
@@ -660,7 +687,7 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
             const qty=it.actual_qty??it.qty;
             const baseUnit=inventory[it.name]?.unit||"kg";
             const amt=calcAmountDisplay(it,inventory,order.customer);
-            const qtyDisplay=it.display_qty?`${it.display_qty} ${it.unit}`:`${fmtQty(qty)} ${it.unit}`;
+            const qtyDisplay=it.display_qty?`${esc(it.display_qty)} ${esc(it.unit)}`:`${fmtQty(qty)} ${esc(it.unit)}`;
             // For mixed peppers, show combined rate breakdown instead of ₹0
             let rateDisplay;
             if(it._mixed&&it._redItem&&it._yellowItem){
@@ -669,11 +696,11 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
               rateDisplay=rr===ry?`${fmtMoney(rr)}/kg`:`R:${fmtMoney(rr)} Y:${fmtMoney(ry)}`;
             } else {
               const rate=getEffectiveRate(it,inventory,order.customer);
-              rateDisplay=`${fmtMoney(rate)}/${baseUnit}`;
+              rateDisplay=`${fmtMoney(rate)}/${esc(baseUnit)}`;
             }
             return `<tr>
-              <td><span style="color:#999;font-size:10px;margin-right:6px;">${idx+1}.</span>${it.name}</td>
-              <td class="num">${qtyDisplay}</td>
+              <td><span style="color:#999;font-size:10px;margin-right:6px;">${idx+1}.</span>${esc(it.name)}</td>
+              <td class="num">${esc(qtyDisplay)}</td>
               <td class="num">${rateDisplay}</td>
               <td class="num">${fmtMoney(amt)}</td>
             </tr>`;
@@ -719,7 +746,7 @@ function printBill(order,inventory,ledgerEntries=[],showNetDue=false){
 
       ${isCash?`<div style="text-align:right;font-size:10px;font-family:'IBM Plex Mono',monospace;color:#2D4A3A;margin-bottom:12px;font-weight:700;">✓ CASH PAYMENT — PAID IN FULL</div>`:""}
 
-      ${order.notes?`<div class="notes">${order.notes}</div>`:""}
+      ${order.notes?`<div class="notes">${esc(order.notes)}</div>`:""}
 
       <div class="footer">
         <div>
@@ -838,9 +865,22 @@ function SearchSelect({options,value,onChange,placeholder="Search…",style={}})
   </div>;
 }
 
+const PICK_ITEM="Choose an item for every row that has a quantity.";
+const PICK_DATE="Choose a delivery date.";
+const PICK_UNMATCHED="Please fix the orange-flagged item(s) before saving — pick the correct item from the dropdown.";
+const PICK_QTY="Enter a quantity for every item, or remove the row.";
+
+function DayPicks({value,onPick}){
+  return <div style={{display:"flex",gap:6,marginTop:6}}>
+    {[["Today",today()],["Tomorrow",today(1)]].map(([label,d])=>(
+      <button key={label} type="button" aria-pressed={value===d} onClick={()=>onPick(d)} style={{...BTN(),flex:1,minHeight:44,padding:"0 10px",border:`1px solid ${value===d?T.moss:T.line}`,background:value===d?T.moss:"transparent",color:value===d?T.paperWhite:T.ink}}>{label}</button>
+    ))}
+  </div>;
+}
+
 function OrderForm({initial,inventory,onSave,onClose,savedCustomers,onSaveCustomer,ledgerEntries}){
   const isEdit=!!initial?.id;
-  const blankItem={name:DEFAULT_ITEMS[0],qty:"",unit:DEFAULT_UNITS[DEFAULT_ITEMS[0]]||"kg",actual_qty:""};
+  const blankItem={name:"",qty:"",unit:"kg",actual_qty:""};
 
   // Pre-fill override_rate from inventory customerRates for a given customer + item name
   function customerRate(customer,itemName){
@@ -859,7 +899,7 @@ function OrderForm({initial,inventory,onSave,onClose,savedCustomers,onSaveCustom
       return {...initial,items:applyCustomerRates(initial.items||[{...blankItem}],initial.customer)};
     }
     return{id:genId(),customer:"",business:"",phone:"",order_date:today(),
-      delivery_date:"",delivery_location:"",notes:"",status:"Pending",
+      delivery_date:today(1),delivery_location:"",notes:"",status:"Pending",
       items:[{...blankItem}],raw_message:""};
   });
   const [saving,setSaving]=useState(false);
@@ -909,9 +949,13 @@ function OrderForm({initial,inventory,onSave,onClose,savedCustomers,onSaveCustom
 
   async function handleSave(){
     if(!form.customer.trim()){setErr("Customer name is required.");return;}
-    if(!form.items.length){setErr("Add at least one item.");return;}
+    // Older orders saved without a date can still be edited.
+    if(!form.delivery_date&&(!isEdit||initial.delivery_date)){setErr(PICK_DATE);return;}
+    if(form.items.some(it=>!it.name&&(it.qty||it.actual_qty))){setErr(PICK_ITEM);return;}
+    const items=form.items.filter(it=>it.name);
+    if(!items.length){setErr("Add at least one item.");return;}
     setSaving(true);setErr("");
-    const payload={...form,items:form.items.map(it=>({
+    const payload={...form,items:items.map(it=>({
       ...it,
       qty:parseFloat(it.qty)||0,
       actual_qty:it.actual_qty?parseFloat(it.actual_qty):null,
@@ -949,12 +993,13 @@ function OrderForm({initial,inventory,onSave,onClose,savedCustomers,onSaveCustom
         />
       </div>}
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))",gap:12,marginBottom:10}}>
-        {[["Customer *","customer"],["Phone","phone"],["Delivery Date","delivery_date"],["Location","delivery_location"],["Notes","notes"]].map(([label,key])=>(
+        {[["Customer *","customer"],["Phone","phone"],["Delivery Date *","delivery_date"],["Location","delivery_location"],["Notes","notes"]].map(([label,key])=>(
           <div key={key} style={key==="notes"||key==="delivery_location"?{gridColumn:"1/-1"}:{}}>
             <label style={IL}>{label}</label>
             <input value={form[key]||""}
               onChange={e=>key==="customer"?handleCustomerTyped(e.target.value):setField(key,e.target.value)}
               type={key==="delivery_date"?"date":"text"} style={II}/>
+            {key==="delivery_date"&&<DayPicks value={form.delivery_date} onPick={d=>setField("delivery_date",d)}/>}
           </div>
         ))}
         <div>
@@ -1005,7 +1050,7 @@ function OrderForm({initial,inventory,onSave,onClose,savedCustomers,onSaveCustom
           const qty=(it.actual_qty!=null&&it.actual_qty!=="")?it.actual_qty:(it.qty||0);
           const lineTotal=toBaseQty(qty,it.unit,baseUnit)*effectiveRate;
           return <div key={i} style={{display:"flex",gap:8,padding:"8px 12px",borderBottom:i<form.items.length-1?`1px solid ${T.line}`:"none",alignItems:"center",flexWrap:"wrap"}}>
-            <SearchSelect options={allItems} value={it.name} onChange={v=>setItem(i,"name",v)} style={{flex:"2 0 130px"}}/>
+            <SearchSelect options={allItems} value={it.name} onChange={v=>setItem(i,"name",v)} placeholder="Select item…" style={{flex:"2 0 130px"}}/>
             <select value={it.unit} onChange={e=>setItem(i,"unit",e.target.value)} style={{...II,flex:"1 0 80px",padding:"6px 8px"}}>
               {["kg","grams","pcs","pkt","bunches","boxes","crates"].map(u=><option key={u}>{u}</option>)}
             </select>
@@ -1224,7 +1269,7 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
       const bill=orderBill(o);
       return `
       <div class="box">
-        <div class="box-header">Supply <strong>${o.customer||"Unknown"}</strong></div>
+        <div class="box-header">Supply <strong>${esc(o.customer||"Unknown")}</strong></div>
         <table>
           <thead><tr>
             <th class="col-actual">Actual wt.</th>
@@ -1237,8 +1282,8 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
             const qty=it.actual_qty??it.qty;
             return `<tr>
               <td class="col-actual"></td>
-              <td class="col-item"><strong>${it.name}</strong></td>
-              <td class="col-qty">${it.display_qty||fmtQty(qty)}${it.unit}</td>
+              <td class="col-item"><strong>${esc(it.name)}</strong></td>
+              <td class="col-qty">${esc(it.display_qty||fmtQty(qty))}${esc(it.unit)}</td>
               <td class="col-rate"></td>
             </tr>`;
           }).join("")}
@@ -1252,7 +1297,7 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
 
     const w=window.open("","_blank");
     if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-    w.document.write(`<html><head><meta charset="UTF-8"><title>Supply Sheet ${date}</title>
+    w.document.write(`<html><head><meta charset="UTF-8"><title>Supply Sheet ${esc(date)}</title>
     <style>
       body{font-family:Arial,sans-serif;padding:10px 12px;background:#fff;font-size:13px;}
       h2{text-align:center;margin-bottom:2px;font-size:17px;}
@@ -1277,7 +1322,7 @@ function CustomerPackingView({orders,onlyDate,inventory,onUpdateActualQty}){
       }
     </style></head><body>
     <h2>।। Exotic Greens ।। Supply Sheet</h2>
-    <div class="date">${date}</div>
+    <div class="date">${esc(date)}</div>
     <div class="grid">${boxes}</div>
     <br/><button onclick="window.print()" style="display:block;margin:0 auto;padding:8px 24px;background:#2D4A3A;color:#fff;border:none;border-radius:3px;cursor:pointer;font-size:13px;">Print</button>
     </body></html>`);
@@ -1434,13 +1479,13 @@ function PackingListView({orders,onlyDate,onUpdateActualQty,inventory}){
     .row{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #eee;}
     @media print{button{display:none;}}</style></head><body>
     <h2>Exotic Greens — Packing List</h2>
-    <div class="sub">${onlyDate?`Delivery date: ${onlyDate}`:"All pending orders"} · Generated ${new Date().toLocaleString()}${selectedItems.length>0?` · Filtered: ${selectedItems.length} items`:""}</div>
+    <div class="sub">${onlyDate?`Delivery date: ${esc(onlyDate)}`:"All pending orders"} · Generated ${new Date().toLocaleString()}${selectedItems.length>0?` · Filtered: ${selectedItems.length} items`:""}</div>
     ${visibleItems.map(name=>{
       const rows=byItem[name];
       const totalQty=rows.reduce((s,r)=>s+r.qty,0);
       return `<div class="item">
-        <div class="item-name">${name} — Total: ${fmtQty(totalQty)}${rows[0]?.unit||""}</div>
-        ${rows.map(r=>`<div class="row"><span>${r.customer} (${r.orderId})</span><span>${fmtQty(r.qty)}${r.unit}</span></div>`).join("")}
+        <div class="item-name">${esc(name)} — Total: ${fmtQty(totalQty)}${esc(rows[0]?.unit||"")}</div>
+        ${rows.map(r=>`<div class="row"><span>${esc(r.customer)} (${esc(r.orderId)})</span><span>${fmtQty(r.qty)}${esc(r.unit)}</span></div>`).join("")}
       </div>`;
     }).join("")}
     <br/><button onclick="window.print()">Print</button>
@@ -1703,10 +1748,11 @@ function Dashboard({orders,inventory,onUpdateStatus,onView,onEdit,onDelete,onPri
 // ─── ORDER INTAKE (Billing Station) ──────────────────────────────────────────
 function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,ledgerEntries}){
   const [mode,setMode]=useState("manual"); // manual | ai | queue
-  const blankItem={name:DEFAULT_ITEMS[0],qty:"",unit:DEFAULT_UNITS[DEFAULT_ITEMS[0]]||"kg"};
-  const blankOrder={customer:"",business:"",phone:"",order_date:today(),delivery_date:"",delivery_location:"",notes:"",status:"Pending",is_cash:false,items:[{...blankItem}]};
+  const blankItem={name:"",qty:"",unit:"kg"};
+  const blankOrder={customer:"",business:"",phone:"",order_date:today(),delivery_date:today(1),delivery_location:"",notes:"",status:"Pending",is_cash:false,items:[{...blankItem}]};
 
   // ── Single order state (manual + ai modes) ──
+  const [countedText,setCountedText]=useState(""); // message the current items were read from
   const [order,setOrder]=useState({...blankOrder});
   const [message,setMessage]=useState("");
   const [loading,setLoading]=useState(false);
@@ -1733,7 +1779,7 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
     if(!filled.length)return;
     setQueueProcessing(true);setQueueError("");setQueueResults([]);
     // Fire all in parallel
-    const results=await Promise.allSettled(filled.map(msg=>parseText(msg)));
+    const results=await Promise.allSettled(filled.map(msg=>parseText(msg,allItems)));
     const processed=results.map((r,i)=>{
       if(r.status==="fulfilled"){
         const rawItems=(r.value.items||[]).length?r.value.items:[{...blankItem}];
@@ -1745,7 +1791,8 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
           status:"ok",error:null,rawMsg:filled[i]
         };
       } else {
-        return{order:{...blankOrder,items:[{...blankItem}]},status:"error",error:r.reason?.message||"Failed",rawMsg:filled[i]};
+        // The unread message may name another day, so don't assume tomorrow.
+        return{order:{...blankOrder,delivery_date:"",items:[{...blankItem}]},status:"error",error:r.reason?.message||"Failed",rawMsg:filled[i]};
       }
     });
     setQueueResults(processed);
@@ -1758,17 +1805,28 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
   async function createAllQueued(){
     const valid=queueResults.filter(r=>r.order.customer.trim()&&r.order.items.some(it=>it.qty));
     if(!valid.length)return;
+    for(const{order:o}of valid){
+      const problem=!o.delivery_date?PICK_DATE
+        :o.items.some(it=>!it.name&&it.qty)?PICK_ITEM
+        :o.items.some(it=>it._unmatched&&it.qty)?PICK_UNMATCHED
+        :o.items.some(it=>it.name&&!(parseFloat(it.qty)>0))?PICK_QTY:"";
+      if(problem){setQueueError(`${o.customer}: ${problem}`);return;}
+    }
+    // Orders not ready yet stay in the queue instead of being thrown away.
+    const skipped=queueResults.filter(r=>!valid.includes(r));
+    setQueueError("");
     setCreatingAll(true);
     const failed=[];
     for(const r of valid){
-      const payload={id:genId(),...r.order,items:r.order.items.filter(it=>it.qty).map(it=>({...it,qty:parseFloat(it.qty)||0}))};
+      const payload={id:genId(),...r.order,items:r.order.items.filter(it=>it.qty).map(({_unmatched,...it})=>({...it,qty:parseFloat(it.qty)||0}))};
       const{error:err,payload:saved}=await insertOrderWithRetry(payload);
       if(!err) onOrderCreated(saved);
       else failed.push({...r,order:saved,status:"save_failed",error:err.message});
     }
-    if(failed.length){
-      setQueueResults(failed);
-      setQueueError(`${failed.length} order${failed.length>1?"s":""} failed to save — review below and try again.`);
+    if(failed.length||skipped.length){
+      setQueueResults([...failed,...skipped]);
+      setQueueError(failed.length?`${failed.length} order${failed.length>1?"s":""} failed to save — review below and try again.`
+        :`${skipped.length} order${skipped.length>1?"s":""} not created: add a customer name and quantities.`);
     } else {
       setQueueResults([]);setQueue([""]);
     }
@@ -1797,12 +1855,13 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
     if(!message.trim())return;
     setLoading(true);setError("");
     try{
-      const r=await parseText(message);
+      const r=await parseText(message,allItems);
+      setCountedText(message);
       setOrder(buildOrder(r));
       setExtracted(true);
     }catch(e){
       setError(`AI extraction failed (${e.message||"unknown error"}) — opened a blank order below so you can fill it in manually.`);
-      setOrder({...blankOrder,items:[{...blankItem}],raw_message:message});
+      setOrder({...blankOrder,delivery_date:"",items:[{...blankItem}],raw_message:message});
       setExtracted(true);
     }
     setLoading(false);
@@ -1818,12 +1877,13 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
     resizeImageToDataURL(file,1600,0.85).then(async(b64)=>{
       setImagePreview(b64);
       try{
-        const r=await parseImage(b64);
+        const r=await parseImage(b64,allItems);
+        setCountedText("");
         setOrder(buildOrder(r));
         setExtracted(true);
       }catch(err){
         setError(`AI extraction failed (${err.message||"unknown error"}) — opened a blank order below so you can fill it in manually.`);
-        setOrder({...blankOrder,items:[{...blankItem}]});
+        setOrder({...blankOrder,delivery_date:"",items:[{...blankItem}]});
         setExtracted(true);
       }
       setLoading(false);
@@ -1880,14 +1940,17 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
 
   function resetAll(){
     setOrder({...blankOrder,items:[{...blankItem}]});
-    setMessage("");setImagePreview(null);setExtracted(false);setError("");setSaveCustomer(false);
+    setMessage("");setCountedText("");setImagePreview(null);setExtracted(false);setError("");setSaveCustomer(false);
   }
 
   async function confirmOrder(){
     if(confirming)return;
     if(!order.customer.trim()){setError("Customer name is required.");return;}
-    const stillUnmatched=order.items.some(it=>it._unmatched&&it.qty);
-    if(stillUnmatched){setError("Please fix the orange-flagged item(s) below before saving — pick the correct item from the dropdown.");return;}
+    if(!order.delivery_date){setError(PICK_DATE);return;}
+    if(order.items.some(it=>!it.name&&it.qty)){setError(PICK_ITEM);return;}
+    if(order.items.some(it=>it._unmatched&&it.qty)){setError(PICK_UNMATCHED);return;}
+    // A named row with no quantity used to be dropped silently.
+    if(order.items.some(it=>it.name&&!(parseFloat(it.qty)>0))){setError(PICK_QTY);return;}
     const payload={id:genId(),...order,items:order.items.filter(it=>it.qty).map(it=>{const{_unmatched,...clean}=it;return{...clean,qty:parseFloat(it.qty)||0};}),raw_message:message||null};
     if(!payload.items.length){setError("Add at least one item with a quantity.");return;}
     setConfirming(true);
@@ -1999,6 +2062,7 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
                       <input type={key==="delivery_date"?"date":"text"} value={o[key]||""}
                         onChange={e=>updateQueueOrder(i,{...o,[key]:e.target.value})}
                         style={II}/>
+                      {key==="delivery_date"&&<DayPicks value={o.delivery_date} onPick={d=>updateQueueOrder(i,{...o,delivery_date:d})}/>}
                     </div>
                   ))}
                 </div>
@@ -2007,13 +2071,15 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
                   ⚠ Some items below couldn't be matched — fix the orange rows
                 </div>}
 
+                <ItemCount items={o.items||[]} message={r.rawMsg}/>
                 <div style={{border:`1px solid ${T.line}`,borderRadius:3,marginBottom:10}}>
                   {(o.items||[]).map((it,j)=>{
-                    const isUnmatched=it._unmatched||!allItems.includes(it.name);
+                    const isUnmatched=it.name&&!allItems.includes(it.name);
                     return <div key={j} style={{display:"flex",gap:8,padding:"7px 10px",borderBottom:j<o.items.length-1?`1px solid ${T.line}`:"none",alignItems:"center",background:isUnmatched?"#FCF2EC":"transparent",flexWrap:"wrap"}}>
                       {isUnmatched&&<span style={{color:T.clay,fontSize:12}}>⚠</span>}
                       <select value={it.name} onChange={e=>{const items=[...o.items];items[j]={...items[j],name:e.target.value,_unmatched:false};updateQueueOrder(i,{...o,items});}}
                         style={{...II,flex:"2 0 130px",padding:"5px 7px",fontSize:16}}>
+                        {!allItems.includes(it.name)&&<option value={it.name}>{it.name?`${it.name} — pick correct item`:"Select item…"}</option>}
                         {allItems.map(n=><option key={n}>{n}</option>)}
                       </select>
                       <input type="number" value={it.qty} onChange={e=>{const items=[...o.items];items[j]={...items[j],qty:e.target.value};updateQueueOrder(i,{...o,items});}}
@@ -2105,10 +2171,11 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
         </div>}
 
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10,marginBottom:10}}>
-          {[["Customer *","customer"],["Phone","phone"],["Delivery Date","delivery_date"],["Location","delivery_location"],["Notes","notes"]].map(([label,key])=>(
+          {[["Customer *","customer"],["Phone","phone"],["Delivery Date *","delivery_date"],["Location","delivery_location"],["Notes","notes"]].map(([label,key])=>(
             <div key={key}>
               <label style={IL}>{label}</label>
               <input value={order[key]||""} onChange={e=>key==="customer"?handleCustomerTyped(e.target.value):setField(key,e.target.value)} type={key==="delivery_date"?"date":"text"} style={II}/>
+              {key==="delivery_date"&&<DayPicks value={order.delivery_date} onPick={d=>setField("delivery_date",d)}/>}
             </div>
           ))}
         </div>
@@ -2138,9 +2205,10 @@ function OrderIntake({onOrderCreated,inventory,savedCustomers,onSaveCustomer,led
         {order.items.some(it=>it._unmatched)&&<div style={{background:"#F3E3DC",color:T.clay,padding:"9px 13px",borderRadius:2,marginBottom:10,fontSize:12,borderLeft:`3px solid ${T.clay}`}}>
           ⚠️ Some items below couldn't be matched to your catalog — check the orange-highlighted rows and pick the correct item from the dropdown.
         </div>}
+        <ItemCount items={order.items} message={countedText}/>
         <div style={{border:`1px solid ${T.line}`,borderRadius:3,marginBottom:16}}>
           {order.items.map((it,i)=>{
-            const isUnmatched=it._unmatched||!allItems.includes(it.name);
+            const isUnmatched=it.name&&!allItems.includes(it.name);
             return <div key={i} style={{display:"flex",gap:8,alignItems:"center",padding:"9px 12px",borderBottom:i<order.items.length-1?`1px solid ${T.line}`:"none",flexWrap:"wrap",background:isUnmatched?"#FCF2EC":"transparent"}}>
               {isUnmatched&&<span title="Could not match to catalog" style={{color:T.clay,fontSize:14}}>⚠️</span>}
               <SearchSelect
@@ -2470,12 +2538,12 @@ function Analytics({orders,inventory,ledgerEntries}){
     const total=co.reduce((s,o)=>s+orderTotal(o,inventory),0);
     const w=window.open("","_blank");
     if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-    w.document.write(`<html><head><meta charset="UTF-8"><title>Statement ${periodLabel} — ${selectedCustomer}</title>
+    w.document.write(`<html><head><meta charset="UTF-8"><title>Statement ${esc(periodLabel)} — ${esc(selectedCustomer)}</title>
     <style>${PRINT_STYLES}</style></head><body>
       <div class="sheet">
         <div class="letterhead">
           <div>
-            <img class="logo" src="${COMPANY.logo}"/>
+            <img class="logo" src="${esc(COMPANY.logo)}"/>
             <div class="company-name">Exotic Greens</div>
             <div class="company-sub">Fresh Exotic Vegetables</div>
             <div class="company-sub">${COMPANY.phone1} · ${COMPANY.phone2}</div>
@@ -2483,22 +2551,22 @@ function Analytics({orders,inventory,ledgerEntries}){
           <div class="doc-meta">
             <div class="doc-title">Statement</div>
             <div class="label">Period</div>
-            <div class="val">${periodLabel}</div>
+            <div class="val">${esc(periodLabel)}</div>
           </div>
         </div>
 
         <div class="billto">
           <div class="label">Customer</div>
-          <div class="name">${selectedCustomer}</div>
+          <div class="name">${esc(selectedCustomer)}</div>
         </div>
 
         <table>
           <thead><tr><th>Date</th><th>Bill No.</th><th>Items</th><th class="num">Amount</th></tr></thead>
           <tbody>
             ${co.map(o=>`<tr>
-              <td>${o.order_date||"–"}</td>
-              <td class="mono">${o.id}</td>
-              <td style="font-size:12px;color:#6B6F62;">${(o.items||[]).map(it=>`${it.name} ${fmtQty(it.actual_qty??it.qty)}${it.unit}`).join(", ")}</td>
+              <td>${esc(o.order_date||"–")}</td>
+              <td class="mono">${esc(o.id)}</td>
+              <td style="font-size:12px;color:#6B6F62;">${(o.items||[]).map(it=>`${esc(it.name)} ${fmtQty(it.actual_qty??it.qty)}${esc(it.unit)}`).join(", ")}</td>
               <td class="num">${fmtMoney(orderTotal(o,inventory))}</td>
             </tr>`).join("")}
           </tbody>
@@ -2773,7 +2841,7 @@ function Purchases({inventory,onInventoryUpdate,onPurchaseSaved,savedVendors,onS
   const [purchaseMonth,setPurchaseMonth]=useState(today().slice(0,7));
   const [editingGroup,setEditingGroup]=useState(null);
   const [editForm,setEditForm]=useState({vendor:"",date:"",notes:"",items:[]});
-  const blankItem={item:DEFAULT_ITEMS[0],qty:"",unit:"kg",rate:""};
+  const blankItem={item:"",qty:"",unit:"kg",rate:""};
   const [form,setForm]=useState({vendor:"",date:today(),notes:"",items:[{...blankItem}]});
   const [saveVendor,setSaveVendor]=useState(false);
 
@@ -2806,6 +2874,7 @@ function Purchases({inventory,onInventoryUpdate,onPurchaseSaved,savedVendors,onS
 
   async function savePurchase(){
     if(!form.vendor.trim()){alert("Vendor name is required.");return;}
+    if(form.items.some(it=>it.qty&&!it.item)){alert(PICK_ITEM);return;}
     const validItems=form.items.filter(it=>it.qty&&it.item);
     if(!validItems.length){alert("Add at least one item with a quantity.");return;}
     setSaving(true);
@@ -2877,6 +2946,7 @@ function Purchases({inventory,onInventoryUpdate,onPurchaseSaved,savedVendors,onS
 
   async function saveEditGroup(){
     if(!editForm.vendor||!editingGroup)return;
+    if(editForm.items.some(it=>it.qty&&!it.item)){alert(PICK_ITEM);return;}
     setSaving(true);
     const existingItems=editForm.items.filter(it=>it.id);
     const newItems=editForm.items.filter(it=>!it.id);
@@ -2969,6 +3039,7 @@ function Purchases({inventory,onInventoryUpdate,onPurchaseSaved,savedVendors,onS
               options={Object.keys(inventory).length?Object.keys(inventory):DEFAULT_ITEMS}
               value={it.item}
               onChange={v=>setItem(i,"item",v)}
+              placeholder="Select item…"
               style={{flex:"2 0 140px"}}
             />
             <input type="number" value={it.qty} onChange={e=>setItem(i,"qty",e.target.value)} placeholder="0" style={{...II,flex:"1 0 70px",padding:"7px 8px",fontFamily:FM}}/>
@@ -3066,6 +3137,7 @@ function Purchases({inventory,onInventoryUpdate,onPurchaseSaved,savedVendors,onS
                 options={Object.keys(inventory).length?Object.keys(inventory):DEFAULT_ITEMS}
                 value={it.item}
                 onChange={v=>{const items=[...editForm.items];items[i]={...items[i],item:v};setEditForm(f=>({...f,items}));}}
+                placeholder="Select item…"
               />
               <div><label style={{...IL,marginBottom:2}}>Qty</label><input type="number" value={it.qty} onChange={e=>{const items=[...editForm.items];items[i]={...items[i],qty:e.target.value};setEditForm(f=>({...f,items}));}} style={{...II,padding:"5px 8px",fontSize:16}}/></div>
               <div><label style={{...IL,marginBottom:2}}>Unit</label><select value={it.unit} onChange={e=>{const items=[...editForm.items];items[i]={...items[i],unit:e.target.value};setEditForm(f=>({...f,items}));}} style={{...II,padding:"5px 8px",fontSize:16}}>{["kg","grams","pcs","pkt","bunches","boxes","crates"].map(u=><option key={u}>{u}</option>)}</select></div>
@@ -3075,7 +3147,7 @@ function Purchases({inventory,onInventoryUpdate,onPurchaseSaved,savedVendors,onS
             </div>
           ))}
           </div>
-          <button onClick={()=>setEditForm(f=>({...f,items:[...f.items,{item:DEFAULT_ITEMS[0],qty:"",unit:"kg",rate:"",_new:true}]}))}
+          <button onClick={()=>setEditForm(f=>({...f,items:[...f.items,{item:"",qty:"",unit:"kg",rate:"",_new:true}]}))}
             style={{width:"100%",padding:"9px",background:"none",border:"none",borderTop:`1px solid ${T.line}`,cursor:"pointer",fontSize:13,color:T.moss,fontWeight:600}}>
             + Add item
           </button>
@@ -3108,7 +3180,7 @@ function PartyCard({p,onSelect,onSaveAsRegular}){
 }
 
 function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,savedCustomers,purchaseVendors,orders,onDeleteOrder,inventory,onSaveCustomer,user}){
-  const [view,setView]=useState("parties"); // parties | summary
+  const [view,setView]=useState("sales"); // sales | purchases_tab | summary
   const [selectedParty,setSelectedParty]=useState(null);
   const [showAddEntry,setShowAddEntry]=useState(false);
   const [entryForm,setEntryForm]=useState({party_name:"",party_type:"customer",entry_type:"gave",amount:"",date:today(),notes:""});
@@ -3243,12 +3315,12 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
       const closing=rows.length?rows[rows.length-1].running:periodOpeningBalance;
       const w=window.open("","_blank");
       if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-      w.document.write(`<html><head><meta charset="UTF-8"><title>Statement — ${p.name}</title>
+      w.document.write(`<html><head><meta charset="UTF-8"><title>Statement — ${esc(p.name)}</title>
       <style>${PRINT_STYLES}</style></head><body>
         <div class="sheet">
           <div class="letterhead">
             <div>
-              <img class="logo" src="${COMPANY.logo}"/>
+              <img class="logo" src="${esc(COMPANY.logo)}"/>
               <div class="company-name">Exotic Greens</div>
               <div class="company-sub">Fresh Exotic Vegetables</div>
               <div class="company-sub">${COMPANY.phone1} · ${COMPANY.phone2}</div>
@@ -3256,13 +3328,13 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <div class="doc-meta">
               <div class="doc-title">Statement</div>
               <div class="label">Period</div>
-              <div class="val" style="font-size:12px;">${stFrom||"Start"} → ${stTo||"Today"}</div>
+              <div class="val" style="font-size:12px;">${esc(stFrom||"Start")} → ${esc(stTo||"Today")}</div>
             </div>
           </div>
 
           <div class="billto">
-            <div class="label">${p.type}</div>
-            <div class="name">${p.name}</div>
+            <div class="label">${esc(p.type)}</div>
+            <div class="name">${esc(p.name)}</div>
           </div>
 
           <table>
@@ -3270,8 +3342,8 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <tbody>
               ${stFrom?`<tr><td colspan="4" style="font-weight:600;">Opening balance</td><td class="num" style="font-weight:600;">${fmtMoney(Math.abs(periodOpeningBalance))} ${periodOpeningBalance>=0?"Dr":"Cr"}</td></tr>`:""}
               ${rows.map(e=>`<tr>
-                <td class="mono" style="font-size:12px;">${e.date}</td>
-                <td>${e.notes||(e.entry_type==="gave"?"Debit":"Credit")}</td>
+                <td class="mono" style="font-size:12px;">${esc(e.date)}</td>
+                <td>${esc(e.notes||(e.entry_type==="gave"?"Debit":"Credit"))}</td>
                 <td class="num">${e.entry_type==="gave"?fmtMoney(e.amount):""}</td>
                 <td class="num">${e.entry_type==="got"?fmtMoney(e.amount):""}</td>
                 <td class="num">${fmtMoney(Math.abs(e.running))} ${e.running>=0?"Dr":"Cr"}</td>
@@ -3311,8 +3383,8 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
         const rate=getEffectiveRate(it,inventory,partyName);
         const amt=calcAmountDisplay(it,inventory,partyName);
         return `<tr style="background:#F8F6F0;">
-          <td style="padding-left:20px;font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${it.name}</td>
-          <td style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${it.display_qty||fmtQty(qty)} ${it.unit} @ ${fmtMoney(rate)}/${inventory[it.name]?.unit||"kg"}</td>
+          <td style="padding-left:20px;font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${esc(it.name)}</td>
+          <td style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${esc(it.display_qty||fmtQty(qty))} ${esc(it.unit)} @ ${fmtMoney(rate)}/${esc(inventory[it.name]?.unit||"kg")}</td>
           <td class="num" style="font-size:11px;color:#6B6F62;border-bottom:1px solid #E1DACA;">${fmtMoney(amt)}</td>
           ${'<td style="border-bottom:1px solid #E1DACA;"></td>'.repeat(trailing)}
         </tr>`;
@@ -3326,12 +3398,12 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
     function printSalesStatement(){
       const w=window.open("","_blank");
       if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-      w.document.write(`<html><head><meta charset="UTF-8"><title>Sales Statement — ${p.name}</title>
+      w.document.write(`<html><head><meta charset="UTF-8"><title>Sales Statement — ${esc(p.name)}</title>
       <style>${PRINT_STYLES}</style></head><body>
         <div class="sheet">
           <div class="letterhead">
             <div>
-              <img class="logo" src="${COMPANY.logo}"/>
+              <img class="logo" src="${esc(COMPANY.logo)}"/>
               <div class="company-name">Exotic Greens</div>
               <div class="company-sub">Fresh Exotic Vegetables</div>
               <div class="company-sub">${COMPANY.phone1} · ${COMPANY.phone2}</div>
@@ -3339,19 +3411,19 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <div class="doc-meta">
               <div class="doc-title">Sales Statement</div>
               <div class="label">Period</div>
-              <div class="val" style="font-size:12px;">${stFrom||"Start"} → ${stTo||"Today"}</div>
+              <div class="val" style="font-size:12px;">${esc(stFrom||"Start")} → ${esc(stTo||"Today")}</div>
             </div>
           </div>
           <div class="billto">
-            <div class="label">${p.type}</div>
-            <div class="name">${p.name}</div>
+            <div class="label">${esc(p.type)}</div>
+            <div class="name">${esc(p.name)}</div>
           </div>
           <table>
             <thead><tr><th>Date</th><th>Description</th><th class="num">Amount</th></tr></thead>
             <tbody>
               ${salesInRange.map(e=>`<tr>
-                <td class="mono" style="font-size:12px;">${e.date}</td>
-                <td>${e.notes||"Sale"}</td>
+                <td class="mono" style="font-size:12px;">${esc(e.date)}</td>
+                <td>${esc(e.notes||"Sale")}</td>
                 <td class="num">${fmtMoney(e.amount)}</td>
               </tr>${detailedSt?orderItemRows(e,p.name,0):""}`).join("")}
             </tbody>
@@ -3392,7 +3464,7 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
       const closing=rows.length?rows[rows.length-1].running:periodOpeningBalance;
       const w=window.open("","_blank");
       if(!w){window.alert("Couldn't open the print window — please allow pop-ups for this site and try again.");return;}
-      w.document.write(`<html><head><meta charset="UTF-8"><title>Detailed Statement — ${p.name}</title>
+      w.document.write(`<html><head><meta charset="UTF-8"><title>Detailed Statement — ${esc(p.name)}</title>
       <style>${PRINT_STYLES}
         .detail-row{background:#F8F6F0;border-left:3px solid #E1DACA;padding:6px 10px;margin-top:2px;font-size:11px;}
         .detail-item{display:flex;justify-content:space-between;padding:2px 0;color:#6B6F62;}
@@ -3401,7 +3473,7 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
         <div class="sheet">
           <div class="letterhead">
             <div>
-              <img class="logo" src="${COMPANY.logo}"/>
+              <img class="logo" src="${esc(COMPANY.logo)}"/>
               <div class="company-name">Exotic Greens</div>
               <div class="company-sub">Fresh Exotic Vegetables</div>
               <div class="company-sub">${COMPANY.phone1} · ${COMPANY.phone2}</div>
@@ -3409,12 +3481,12 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
             <div class="doc-meta">
               <div class="doc-title">Detailed Statement</div>
               <div class="label">Period</div>
-              <div class="val" style="font-size:12px;">${stFrom||"Start"} → ${stTo||"Today"}</div>
+              <div class="val" style="font-size:12px;">${esc(stFrom||"Start")} → ${esc(stTo||"Today")}</div>
             </div>
           </div>
           <div class="billto">
-            <div class="label">${p.type}</div>
-            <div class="name">${p.name}</div>
+            <div class="label">${esc(p.type)}</div>
+            <div class="name">${esc(p.name)}</div>
           </div>
           <table>
             <thead><tr><th>Date</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th></tr></thead>
@@ -3423,8 +3495,8 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
               ${rows.map(e=>{
                 const itemRows=orderItemRows(e,p.name,2);
                 return `<tr>
-                  <td class="mono" style="font-size:12px;">${e.date}</td>
-                  <td>${e.notes||(e.entry_type==="gave"?"Debit":"Credit")}</td>
+                  <td class="mono" style="font-size:12px;">${esc(e.date)}</td>
+                  <td>${esc(e.notes||(e.entry_type==="gave"?"Debit":"Credit"))}</td>
                   <td class="num">${e.entry_type==="gave"?fmtMoney(e.amount):""}</td>
                   <td class="num">${e.entry_type==="got"?fmtMoney(e.amount):""}</td>
                   <td class="num">${fmtMoney(Math.abs(e.running))} ${e.running>=0?"Dr":"Cr"}</td>
@@ -3698,9 +3770,9 @@ function AccountsPanel({ledgerEntries,onAddEntry,onDeleteEntry,onEditEntry,saved
     const todayStr=today();
     // Fix week: Monday-based week, not Sunday
     const startOfWeek=(()=>{
-      const d=new Date();
-      const day=d.getDay()||7; // Sun=7
-      d.setDate(d.getDate()-(day-1));
+      const d=new Date(todayStr);
+      const day=d.getUTCDay()||7; // Sun=7
+      d.setUTCDate(d.getUTCDate()-(day-1));
       return d.toISOString().split("T")[0];
     })();
     const startOfMonth=todayStr.slice(0,7)+"-01";

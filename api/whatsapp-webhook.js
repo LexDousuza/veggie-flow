@@ -4,6 +4,7 @@
 
 const { createClient } = require("@supabase/supabase-js");
 const crypto = require("crypto");
+const { textPrompt, imagePrompt, catalogNames } = require("./parse-order");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
@@ -44,19 +45,18 @@ function verifyTwilioSignature(req, rawBody) {
   return crypto.timingSafeEqual(expectedBuf, givenBuf);
 }
 
-function today() {
-  return new Date().toISOString().split("T")[0];
+// India time (UTC+5:30) — the server runs in UTC, a day behind before 5:30 am.
+function today(plusDays = 0) {
+  return new Date(Date.now() + 330 * 60000 + plusDays * 86400000).toISOString().split("T")[0];
 }
 function tomorrowDate() {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return d.toISOString().split("T")[0];
+  return today(1);
 }
 function genId() {
   return "PK-" + Math.floor(100000 + Math.random() * 900000);
 }
 
-const ALLOWED_UNITS = ["kg", "pcs", "bunches", "boxes", "crates", "grams"];
+const ALLOWED_UNITS = ["kg", "pcs", "bunches", "boxes", "crates", "grams", "pkt"];
 const MAX_QTY = 100000;
 const MAX_ITEMS = 50;
 const MAX_STR = 200;
@@ -70,10 +70,14 @@ function clampStr(v, max) {
 
 function sanitizeParsedOrder(parsed) {
   const items = Array.isArray(parsed?.items) ? parsed.items.slice(0, MAX_ITEMS) : [];
+  const skipped = [];
   const cleanItems = items
     .map((it) => {
       const qty = Number(it?.qty);
-      if (!Number.isFinite(qty) || qty <= 0) return null;
+      if (!Number.isFinite(qty) || qty <= 0) {
+        skipped.push(clampStr(it?.name, 100) || "Unknown item");
+        return null;
+      }
       return {
         name: clampStr(it?.name, 100) || "Unknown item",
         qty: Math.min(qty, MAX_QTY),
@@ -92,33 +96,18 @@ function sanitizeParsedOrder(parsed) {
     phone: clampStr(parsed?.phone, MAX_STR),
     deliveryDate,
     deliveryLocation: clampStr(parsed?.deliveryLocation, MAX_STR),
-    notes: clampStr(parsed?.notes, MAX_NOTES),
+    notes: clampStr(
+      [skipped.length ? `⚠️ No quantity, not added: ${skipped.join(", ")}` : "", parsed?.notes].filter(Boolean).join("\n"),
+      MAX_NOTES
+    ),
     items: cleanItems,
+    skipped,
   };
 }
 
-async function parseOrderWithGroq(message) {
+async function parseOrderWithGroq(message, names) {
   const apiKey = GROQ_API_KEY;
-  const prompt = `You are an order extraction AI for an exotic vegetable business in India. Extract order details from this WhatsApp message and return ONLY valid JSON, no markdown, no explanation.
-
-Known vegetables: Broccoli, Iceberg Lettuce, Zucchini, Asparagus, Bok Choy, Kale, Cherry Tomatoes, Red Bell Pepper, Yellow Bell Pepper, Green Bell Pepper, Parsley, Celery, Spinach, Cucumber, Capsicum.
-
-Return this exact JSON structure:
-{
-  "customer": "customer name or empty string",
-  "business": "business name or empty string",
-  "phone": "phone number or empty string",
-  "deliveryDate": "YYYY-MM-DD or empty string",
-  "deliveryLocation": "location or empty string",
-  "notes": "special instructions or empty string",
-  "items": [{"name": "vegetable name", "qty": number, "unit": "kg|pcs|bunches|boxes|crates|grams"}]
-}
-
-For delivery dates: "tomorrow" = ${tomorrowDate()}, "today" = ${today()}, "morning" means note it as early delivery.
-Normalize vegetable names to match the known list. Default unit is "kg" if not specified.
-
-WhatsApp message to parse:
-"${message}"`;
+  const prompt = textPrompt(message, names);
 
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -129,13 +118,15 @@ WhatsApp message to parse:
       temperature: 0.1,
     }),
   });
+  // An error reply has no choices and would otherwise read as an empty order.
+  if (!response.ok) throw new Error(`Groq ${response.status}: ${await response.text()}`);
   const data = await response.json();
   const text = data.choices?.[0]?.message?.content || "{}";
   const clean = text.replace(/```json|```/g, "").trim();
   return JSON.parse(clean);
 }
 
-async function parseOrderFromImageUrl(imageUrl) {
+async function parseOrderFromImageUrl(imageUrl, names) {
   const apiKey = GROQ_API_KEY;
 
   // Twilio media URLs require Basic Auth to fetch — download and convert to base64
@@ -144,27 +135,11 @@ async function parseOrderFromImageUrl(imageUrl) {
   ).toString("base64");
 
   const imgResponse = await fetch(imageUrl, { headers: { Authorization: authHeader } });
+  if (!imgResponse.ok) throw new Error(`Twilio media download failed: ${imgResponse.status}`);
   const imgBuffer = await imgResponse.arrayBuffer();
   const base64Image = `data:image/jpeg;base64,${Buffer.from(imgBuffer).toString("base64")}`;
 
-  const prompt = `You are an order extraction AI for an exotic vegetable business in India. Look at this image (likely a screenshot of a WhatsApp order message or handwritten note) and extract the order details. Return ONLY valid JSON, no markdown, no explanation.
-
-Known vegetables: Broccoli, Iceberg Lettuce, Zucchini, Asparagus, Bok Choy, Kale, Cherry Tomatoes, Red Bell Pepper, Yellow Bell Pepper, Green Bell Pepper, Parsley, Celery, Spinach, Cucumber, Capsicum.
-
-Return this exact JSON structure:
-{
-  "customer": "customer name or empty string",
-  "business": "business name or empty string",
-  "phone": "phone number or empty string",
-  "deliveryDate": "YYYY-MM-DD or empty string",
-  "deliveryLocation": "location or empty string",
-  "notes": "special instructions or empty string",
-  "items": [{"name": "vegetable name", "qty": number, "unit": "kg|pcs|bunches|boxes|crates|grams"}]
-}
-
-For delivery dates: "tomorrow" = ${tomorrowDate()}, "today" = ${today()}, "morning" means note it as early delivery.
-Normalize vegetable names to match the known list. Default unit is "kg" if not specified.
-Read all text in the image carefully, including any handwriting.`;
+  const prompt = imagePrompt(names);
 
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -183,6 +158,8 @@ Read all text in the image carefully, including any handwriting.`;
       temperature: 0.1,
     }),
   });
+  // An error reply has no choices and would otherwise read as an empty order.
+  if (!response.ok) throw new Error(`Groq ${response.status}: ${await response.text()}`);
   const data = await response.json();
   const text = data.choices?.[0]?.message?.content || "{}";
   const clean = text.replace(/```json|```/g, "").trim();
@@ -235,14 +212,17 @@ module.exports = async function handler(req, res) {
     let parsedOrder;
     let rawMessage;
 
+    const { data: stock } = await supabase.from("inventory").select("name");
+    const names = catalogNames((stock || []).map((r) => r.name));
+
     if (numMedia > 0) {
       // Image message — use vision parsing
       const mediaUrl = body.MediaUrl0;
-      parsedOrder = await parseOrderFromImageUrl(mediaUrl);
+      parsedOrder = await parseOrderFromImageUrl(mediaUrl, names);
       rawMessage = "[Order extracted from forwarded image]";
     } else if (messageText.trim()) {
       // Text message — use text parsing
-      parsedOrder = await parseOrderWithGroq(messageText);
+      parsedOrder = await parseOrderWithGroq(messageText, names);
       rawMessage = messageText;
     } else {
       // Nothing usable in this message
@@ -254,6 +234,13 @@ module.exports = async function handler(req, res) {
     }
 
     const clean = sanitizeParsedOrder(parsedOrder);
+    if (!clean.items.length) {
+      res.setHeader("Content-Type", "text/xml");
+      res.status(200).send(
+        `<Response><Message>⚠️ No order created: we couldn't read any items with quantities. Please resend, for example "Broccoli 2kg".</Message></Response>`
+      );
+      return;
+    }
     let orderId = genId();
     let error;
     // genId() is a random 6-digit id with no uniqueness guarantee — on a rare
@@ -290,10 +277,14 @@ module.exports = async function handler(req, res) {
     const itemsSummary = clean.items
       .map((it) => `${it.name} ${it.qty}${it.unit}`)
       .join(", ");
+    const unknown = clean.items.filter((it) => !names.includes(it.name)).map((it) => it.name);
+    const warnings =
+      (unknown.length ? `\n⚠️ Not in the product list: ${unknown.join(", ")}` : "") +
+      (clean.skipped.length ? `\n⚠️ No quantity, not added: ${clean.skipped.join(", ")}` : "");
 
     res.setHeader("Content-Type", "text/xml");
     res.status(200).send(
-      `<Response><Message>✅ Order ${orderId} created for ${clean.customer || "customer"}!\nItems: ${itemsSummary}\nDelivery: ${clean.deliveryDate || tomorrowDate()}</Message></Response>`
+      `<Response><Message>✅ Order ${orderId} created for ${clean.customer || "customer"}!\nItems (${clean.items.length}): ${itemsSummary}${warnings}\nDelivery: ${clean.deliveryDate || tomorrowDate()}</Message></Response>`
     );
   } catch (err) {
     console.error("Webhook error:", err);

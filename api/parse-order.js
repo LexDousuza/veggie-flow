@@ -21,13 +21,25 @@ const DEFAULT_ITEMS = [
   "Tomato Cherry","Green Zucchini","Yellow Zucchini","Zucchini Mix","Peeled Garlic","Sweet Corn Frozen","Green Peas Frozen",
 ];
 
-function today(){ return new Date().toISOString().split("T")[0]; }
-function tomorrow(){ const d=new Date(); d.setDate(d.getDate()+1); return d.toISOString().split("T")[0]; }
+// India time (UTC+5:30) — the server runs in UTC, a day behind before 5:30 am.
+function today(plusDays=0){ return new Date(Date.now()+330*60000+plusDays*86400000).toISOString().split("T")[0]; }
+function tomorrow(){ return today(1); }
 
-function textPrompt(message){
+// The app's live inventory names, so products added after this list was written are still recognised.
+function catalogNames(list){
+  const names=(Array.isArray(list)?list:[]).filter(n=>typeof n==="string")
+    .map(n=>n.replace(/\s+/g," ").trim().slice(0,80)).filter(Boolean).slice(0,300);
+  return names.length?names:DEFAULT_ITEMS;
+}
+
+const EXTRA_RULES=`- Some KNOWN ITEMS have no synonym line below; match typos and spelling variants of them too (e.g. "dill" matches a dill item even if the list spells it "Dil").
+- COMPLETENESS: every product mentioned must appear in "items", in the order written. Never skip, merge (except the mix rules below) or invent a line. If a quantity is missing or unreadable, still include the item with qty 0 and flag it in notes. Before answering, recount the products and check none is missing.`;
+
+function textPrompt(message,names=DEFAULT_ITEMS){
   return `You are an expert order-entry assistant for "Exotic Greens", a wholesale exotic vegetable supplier in India. Customers send informal WhatsApp messages — extract the order into structured JSON.
 
-KNOWN ITEMS — this is the complete, fixed inventory list. Every item you extract MUST be matched to one of these exact names: ${DEFAULT_ITEMS.join(", ")}.
+KNOWN ITEMS — this is the complete, fixed inventory list. Every item you extract MUST be matched to one of these exact names: ${names.join(", ")}.
+${EXTRA_RULES}
 - "babycorn", "baby corn" → "Baby Corn"
 - "baby spinach" → "Baby Spinach"
 - "basil", "basil leaves" → "Basil Leaves"
@@ -106,10 +118,11 @@ Now extract this message exactly the same way:
 "${message}"`;
 }
 
-function imagePrompt(){
+function imagePrompt(names=DEFAULT_ITEMS){
   return `You are an expert order-entry assistant for "Exotic Greens", a wholesale exotic vegetable supplier in India. The image is a WhatsApp screenshot or a handwritten order note. Read all visible text carefully, including handwriting, then extract the order into structured JSON.
 
-KNOWN ITEMS — this is the complete, fixed inventory list. Every item you extract MUST be matched to one of these exact names: ${DEFAULT_ITEMS.join(", ")}.
+KNOWN ITEMS — this is the complete, fixed inventory list. Every item you extract MUST be matched to one of these exact names: ${names.join(", ")}.
+${EXTRA_RULES}
 - "babycorn", "baby corn" → "Baby Corn"
 - "baby spinach" → "Baby Spinach"
 - "basil", "basil leaves" → "Basil Leaves"
@@ -207,7 +220,8 @@ module.exports = async function handler(req, res) {
       return;
     }
 
-    const { mode, message, imageBase64 } = req.body || {};
+    const { mode, message, imageBase64, catalog } = req.body || {};
+    const names = catalogNames(catalog);
     let content;
     if (mode === "image") {
       if (!imageBase64) {
@@ -215,7 +229,7 @@ module.exports = async function handler(req, res) {
         return;
       }
       content = [
-        { type: "text", text: imagePrompt() },
+        { type: "text", text: imagePrompt(names) },
         { type: "image_url", image_url: { url: imageBase64 } },
       ];
     } else {
@@ -223,14 +237,14 @@ module.exports = async function handler(req, res) {
         res.status(400).json({ error: "Missing message" });
         return;
       }
-      content = textPrompt(message);
+      content = textPrompt(message, names);
     }
 
     const r = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
-        model: "gpt-5",
+        model: process.env.OPENAI_MODEL || "gpt-5",
         messages: [{ role: "user", content }],
         response_format: { type: "json_object" },
       }),
@@ -249,3 +263,6 @@ module.exports = async function handler(req, res) {
     res.status(500).json({ error: err.message || "Server error" });
   }
 };
+
+// Shared with whatsapp-webhook.js so both read orders by the same rules.
+Object.assign(module.exports, { textPrompt, imagePrompt, catalogNames });
